@@ -1,0 +1,18 @@
+{
+  "name": "saku-netease-upstream",
+  "version": "0.1.0",
+  "private": true,
+  "description": "网易云音乐上游服务：saku_music 网关托管的 api-enhanced sidecar",
+  "license": "MIT",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "start:dev": "NODE_ENV=development node app.js"
+  },
+  "dependencies": {
+    "@neteasecloudmusicapienhanced/api": "^4.41.1"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
