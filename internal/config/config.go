@@ -38,6 +38,8 @@ type Config struct {
 	CookieSecure bool
 	// AllowedOrigins 是 CORS 白名单；为空时只允许本机回环地址。
 	AllowedOrigins []string
+	// AutoOpen 控制网关启动后是否自动在默认浏览器打开 saku studio（SAKU_AUTO_OPEN，默认 true）。
+	AutoOpen bool
 	// Netease configures the 网易云音乐 (api-enhanced) upstream.
 	Netease NeteaseConfig
 	// Kugou configures the 酷狗 sidecar (MakcRe/KuGouMusicApi).
@@ -87,6 +89,7 @@ func Load() (Config, error) {
 		MaxRawBody:     envBytes("MAX_RAW_BODY", 16<<20),
 		CookieSecure:   envBool("COOKIE_SECURE", false),
 		AllowedOrigins: splitList(envString("ALLOWED_ORIGINS", "")),
+		AutoOpen:       envBool("AUTO_OPEN", true),
 	}
 
 	port := envInt("NETEASE_PORT", 3000)

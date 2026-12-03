@@ -4103,3 +4103,54 @@ img {
   height: 16px;
   flex: none;
 }
+
+/* ============================================================ VIP 徽标与播放错误提示 */
+.track-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.track-title-row .track-title {
+  min-width: 0;
+}
+
+.vip-badge {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  padding: 2px 5px;
+  border-radius: 4px;
+  color: #b45d09;
+  background: rgba(239, 159, 66, 0.16);
+  border: 1px solid rgba(239, 159, 66, 0.42);
+}
+
+.vip-badge.is-paid {
+  color: #c2410c;
+  background: rgba(229, 83, 75, 0.14);
+  border-color: rgba(229, 83, 75, 0.4);
+}
+
+[data-theme="dark"] .vip-badge {
+  color: #f6b968;
+  background: rgba(239, 159, 66, 0.14);
+  border-color: rgba(239, 159, 66, 0.35);
+}
+
+[data-skin="pixel"] .vip-badge {
+  border-radius: 0;
+}
+
+.np-sub.is-error {
+  color: #dc2626;
+  font-weight: 500;
+}
+
+[data-theme="dark"] .np-sub.is-error {
+  color: #f87171;
+}

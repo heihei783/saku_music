@@ -12,10 +12,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -243,15 +246,23 @@ func run() error {
 		IdleTimeout:       90 * time.Second,
 	}
 
+	ln, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", cfg.Addr, err)
+	}
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- srv.ListenAndServe()
+		errCh <- srv.Serve(ln)
 	}()
+	studioURL := studioBaseURL(cfg.Addr) + "/studio/"
 	log.Info("gateway listening",
-		"console", "http://"+cfg.Addr+"/",
-		"search", "http://"+cfg.Addr+"/api/v1/search?q=七里香",
-		"raw", "http://"+cfg.Addr+"/api/netease/song/url/v1?id=347230&level=exhigh",
+		"studio", studioURL,
+		"console", studioBaseURL(cfg.Addr)+"/console",
+		"search", studioBaseURL(cfg.Addr)+"/api/v1/search?q=七里香",
 	)
+	if cfg.AutoOpen {
+		go openBrowser(studioURL, log)
+	}
 
 	select {
 	case <-ctx.Done():
@@ -333,4 +344,30 @@ func loadOrCreateSecret(path string) (string, error) {
 		return "", err
 	}
 	return secret, nil
+}
+
+func studioBaseURL(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "http://" + addr
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
+func openBrowser(target string, log *slog.Logger) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
+	case "darwin":
+		cmd = exec.Command("open", target)
+	default:
+		cmd = exec.Command("xdg-open", target)
+	}
+	if err := cmd.Start(); err != nil && log != nil {
+		log.Warn("failed to open browser automatically", "url", target, "err", err)
+	}
 }

@@ -60,13 +60,17 @@ func (s kugouSong) singers() []kugouSinger {
 
 func (s kugouSong) track() music.Track {
 	albumID := firstNonEmpty(scalar(s.AlbumInfo.ID), scalar(s.AlbumID))
+	fee := s.FeeType
+	if fee == 0 && s.Privilege == 10 {
+		fee = 1
+	}
 	track := music.Track{
 		Provider: "kugou",
 		ID:       s.Hash,
 		Title:    s.Name,
 		Album:    music.AlbumRef{ID: albumID, Name: s.AlbumInfo.Name},
-		Fee:      s.FeeType,
-		Playable: s.Privilege == 0 || s.Privilege == 8 || s.Privilege == 10,
+		Fee:      fee,
+		Playable: fee == 0 && (s.Privilege == 0 || s.Privilege == 8),
 	}
 	if s.Timelen > 0 {
 		// timelen 是毫秒

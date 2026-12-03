@@ -109,12 +109,16 @@ func (s songItem) albumName() string {
 
 // Track 把上游 song 归一化成 music.Track。
 func (s songItem) track() music.Track {
+	fee := s.Fee
+	if fee == 0 && s.Pay.PayPlay == 1 {
+		fee = 1
+	}
 	track := music.Track{
 		Provider: "tencent",
 		ID:       s.mid(),
 		Title:    s.title(),
 		Album:    music.AlbumRef{ID: s.albumMid(), Name: s.albumName()},
-		Fee:      s.Fee,
+		Fee:      fee,
 	}
 	if s.Interval > 0 {
 		track.DurationMS = s.Interval * 1000
@@ -130,7 +134,7 @@ func (s songItem) track() music.Track {
 	if mid := s.albumMid(); mid != "" {
 		track.Album.CoverURL = "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + mid + ".jpg"
 	}
-	track.Playable = s.Fee == 0 || s.Fee == 8
+	track.Playable = fee == 0 || fee == 8
 	return track
 }
 

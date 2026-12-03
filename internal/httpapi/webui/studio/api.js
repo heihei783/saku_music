@@ -149,6 +149,7 @@
           cover: t.cover,
           durationMs: t.durationMs,
           fee: t.fee,
+          playable: t.playable !== false,
           sources: [],
         };
         map.set(key, group);
@@ -156,6 +157,8 @@
       group.sources.push({ provider: t.provider, id: t.id });
       if (!group.cover && t.cover) group.cover = t.cover;
       if (!group.durationMs && t.durationMs) group.durationMs = t.durationMs;
+      if (t.playable !== false && !group.playable) group.playable = true;
+      if (t.fee === 0 || t.fee === 8) group.fee = t.fee;
     }
     return Array.from(map.values()).map((g) => Object.assign(g, { provider: g.sources[0].provider, id: g.sources[0].id }));
   }
@@ -548,7 +551,10 @@
         "&br=" +
         (br || 320)
     );
-    return (data && data.url) || "";
+    return {
+      url: (data && data.url) || "",
+      message: (data && data.message) || "",
+    };
   }
 
   /** 歌词：/meting?type=lyric 返回 { lyric, tlyric }（都是 LRC 文本）。 */

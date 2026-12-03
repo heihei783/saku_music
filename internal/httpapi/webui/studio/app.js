@@ -143,6 +143,8 @@
       albumId: t.albumId || "",
       cover: t.cover || "",
       durationMs: t.durationMs || 0,
+      fee: Number(t.fee || 0),
+      playable: t.playable !== false,
       provider: t.provider,
       id: t.id,
       sources: t.sources || [{ provider: t.provider, id: t.id }],
@@ -388,7 +390,12 @@
     main.appendChild(artNode(row));
 
     const text = el("div", "track-text");
-    text.appendChild(el("div", "track-title", row.title));
+    const titleRow = el("div", "track-title-row");
+    titleRow.appendChild(el("div", "track-title", row.title));
+    if (row.fee === 1 || row.fee === 4 || row.playable === false) {
+      titleRow.appendChild(el("span", "vip-badge" + (row.fee === 4 ? " is-paid" : ""), row.fee === 4 ? "付费" : "VIP"));
+    }
+    text.appendChild(titleRow);
     const sub = [row.artists.join(" / "), row.album].filter(Boolean).join(" · ");
     text.appendChild(el("div", "track-sub", sub));
     main.appendChild(text);
@@ -1383,7 +1390,13 @@
     }
     art.appendChild(discNode(asRow(S.playing)));
     title.textContent = S.playing.title;
-    sub.textContent = S.playing.artists.join(" / ");
+    if (S.playError) {
+      sub.textContent = S.playError;
+      sub.classList.add("is-error");
+    } else {
+      sub.textContent = S.playing.artists.join(" / ");
+      sub.classList.remove("is-error");
+    }
     const playing = $("#player").classList.contains("is-playing");
     playBtn.innerHTML = "";
     playBtn.appendChild(icon(playing ? "pause" : "play"));
@@ -1496,10 +1509,10 @@
   async function resolveCached(provider, id) {
     const key = provider + ":" + id + ":" + S.br;
     const hit = urlCache.get(key);
-    if (hit && Date.now() - hit.at < 4 * 60 * 1000) return hit.url;
-    const url = await api.resolveAudio(provider, id, S.br);
-    if (url) urlCache.set(key, { url, at: Date.now() });
-    return url;
+    if (hit && Date.now() - hit.at < 4 * 60 * 1000) return hit;
+    const res = await api.resolveAudio(provider, id, S.br);
+    if (res && res.url) urlCache.set(key, { url: res.url, message: res.message || "", at: Date.now() });
+    return res;
   }
 
   function nextRow() {
@@ -1520,7 +1533,7 @@
     const n = asRow(raw);
     const first = sourcesFor(n)[0];
     if (!first) return;
-    if (urlCache.has(first.provider + ":" + first.id)) return;
+    if (urlCache.has(first.provider + ":" + first.id + ":" + S.br)) return;
     resolveCached(first.provider, first.id).catch(() => {});
   }
 
@@ -1593,6 +1606,7 @@
   async function playRow(row) {
     S.playing = row;
     S.playingKey = row.key;
+    S.playError = "";
     if (!S.queue.length) S.queue = S.rows.slice();
     markPlaying();
     const player = $("#player");
@@ -1602,20 +1616,41 @@
     try {
       const sources = sourcesFor(row);
       let url = "";
+      let lastMessage = "";
+      let lastErr = null;
       for (const src of sources) {
-        url = await resolveCached(src.provider, src.id).catch(() => "");
-        if (url) break;
+        try {
+          const res = await resolveCached(src.provider, src.id);
+          if (res && res.url) {
+            url = res.url;
+            break;
+          }
+          if (res && res.message) lastMessage = res.message;
+        } catch (err) {
+          lastErr = err;
+        }
       }
       if (!url) {
         player.classList.remove("is-playing");
-        renderPlayer();
         const names = sources.map((s) => providerOf(s.provider).short).join(" / ");
-        const loggedIn = sources.some((s) => !!(api.state.accounts || {})[s.provider]);
-        toast(
-          loggedIn
-            ? names + " 没有返回播放地址（可能需要会员，或该曲目版权受限）"
-            : names + " 需要登录后才能播放"
-        );
+        const loggedIn = sources.some((s) => !!(api.state.accounts || {})[s.provider] || providerOf(s.provider).loggedIn);
+        let reason = "";
+        if (lastErr && !lastMessage) {
+          reason = "接口异常：" + (lastErr.message || lastErr.code || "请求失败");
+        } else if (lastMessage && /试听|会员|VIP|版权/.test(lastMessage)) {
+          reason = "无播放权限（需 VIP 或版权受限）：" + lastMessage;
+        } else if (!loggedIn || (lastMessage && /登录/.test(lastMessage))) {
+          reason = "需要登录 " + names + " 后才能播放";
+        } else if (lastMessage) {
+          reason = lastMessage;
+        } else if (row.fee === 1 || row.fee === 4 || row.playable === false) {
+          reason = "需要 " + names + " VIP 会员或付费后才能播放";
+        } else {
+          reason = "接口未返回播放地址（" + names + "）";
+        }
+        S.playError = reason;
+        renderPlayer();
+        toast(reason);
         return;
       }
       audio.src = "/api/v1/audio?url=" + encodeURIComponent(url);
@@ -1626,8 +1661,9 @@
       tintFor(row.cover).then(applyTint);
     } catch (err) {
       player.classList.remove("is-playing");
+      S.playError = err.code === "network" ? "接口异常：网关不可达" : "播放失败：" + (err.message || "音频流加载异常");
       renderPlayer();
-      toast(err.code === "network" ? "网关不可达" : "播放失败");
+      toast(S.playError);
     }
   }
 
