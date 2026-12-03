@@ -36,6 +36,9 @@ type Options struct {
 	Dir string
 	// Script is the entrypoint file inside Dir.
 	Script string
+	// Args 是插在 Script 之前的解释器参数，例如 ts-node 的
+	// ["-r","ts-node/register/transpile-only"]。
+	Args []string
 	// NodeBin is the interpreter (node / node.exe / pnpm / bun).
 	NodeBin string
 	// Port is injected as PORT when the process is spawned.
@@ -198,7 +201,10 @@ func (s *Sidecar) Start(ctx context.Context) error {
 			"%s sidecar 入口不存在：%s（先执行 npm install）", s.opts.Name, scriptPath)
 	}
 
-	cmd := exec.Command(s.opts.NodeBin, s.opts.Script)
+	args := make([]string, 0, len(s.opts.Args)+1)
+	args = append(args, s.opts.Args...)
+	args = append(args, s.opts.Script)
+	cmd := exec.Command(s.opts.NodeBin, args...)
 	cmd.Dir = dir
 	cmd.Env = s.childEnv()
 

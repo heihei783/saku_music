@@ -6,6 +6,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -19,20 +21,20 @@ import (
 	"time"
 
 	kuguoadapter "github.com/heihei783/saku_music/internal/adapter/kugou"
-	kuwoadapter "github.com/heihei783/saku_music/internal/adapter/kuwo"
 	neteaseadapter "github.com/heihei783/saku_music/internal/adapter/netease"
 	tencentadapter "github.com/heihei783/saku_music/internal/adapter/tencent"
 	"github.com/heihei783/saku_music/internal/auth"
 	authkugou "github.com/heihei783/saku_music/internal/auth/kugou"
-	authkuwo "github.com/heihei783/saku_music/internal/auth/kuwo"
 	authnetease "github.com/heihei783/saku_music/internal/auth/netease"
 	authqq "github.com/heihei783/saku_music/internal/auth/qq"
 	"github.com/heihei783/saku_music/internal/catalog"
 	"github.com/heihei783/saku_music/internal/config"
 	"github.com/heihei783/saku_music/internal/httpapi"
 	"github.com/heihei783/saku_music/internal/httpx"
+	"github.com/heihei783/saku_music/internal/kugouapi"
 	"github.com/heihei783/saku_music/internal/music"
 	"github.com/heihei783/saku_music/internal/music/netease"
+	"github.com/heihei783/saku_music/internal/qqapi"
 	"github.com/heihei783/saku_music/internal/session"
 	"github.com/heihei783/saku_music/internal/upstream"
 )
@@ -63,6 +65,7 @@ func run() error {
 	log.Info("starting saku_music gateway",
 		"addr", cfg.Addr,
 		"dataDir", cfg.DataDir,
+		"sessions", cfg.SessionStorePath(),
 		"netease", cfg.Netease.BaseURL,
 		"autostart", cfg.Netease.AutoStart,
 	)
@@ -90,6 +93,7 @@ func run() error {
 	}
 	sidecars := []*upstream.Sidecar{sidecar}
 
+	neteaseReady := false
 	if cfg.Netease.AutoStart {
 		startCtx, cancel := context.WithTimeout(ctx, cfg.Netease.StartTimeout+15*time.Second)
 		if err := sidecar.Ensure(startCtx); err != nil {
@@ -97,10 +101,13 @@ func run() error {
 				"err", err,
 				"hint", "cd deploy/netease && npm install && npm start",
 			)
+		} else {
+			neteaseReady = true
 		}
 		cancel()
 	} else {
 		log.Info("netease autostart disabled; expecting an external api-enhanced instance", "base", cfg.Netease.BaseURL)
+		neteaseReady = sidecar.Status(ctx).Healthy
 	}
 	defer sidecar.Stop()
 
@@ -112,20 +119,120 @@ func run() error {
 	registry := music.NewRegistry()
 	registry.Add(neteaseProvider)
 
+	// 酷狗账号走 sidecar（扫码/短信/资料都在里面）；没装也能回退纯 Go。
+	kugouSidecar, kugouErr := upstream.New(upstream.Options{
+		Name:         "kugou",
+		Dir:          cfg.Kugou.Dir,
+		Script:       cfg.Kugou.Script,
+		NodeBin:      cfg.Kugou.NodeBin,
+		Port:         cfg.Kugou.Port,
+		BaseURL:      cfg.Kugou.BaseURL,
+		AutoStart:    cfg.Kugou.AutoStart,
+		HealthPath:   "/",
+		StartTimeout: cfg.Kugou.StartTimeout,
+		Log:          log,
+	})
+	kugouReady := false
+	if kugouErr != nil {
+		log.Warn("kugou sidecar config invalid; falling back to pure Go", "err", kugouErr)
+	} else {
+		sidecars = append(sidecars, kugouSidecar)
+		if cfg.Kugou.AutoStart {
+			kugouCtx, kugouCancel := context.WithTimeout(ctx, cfg.Kugou.StartTimeout+15*time.Second)
+			if err := kugouSidecar.Ensure(kugouCtx); err != nil {
+				log.Warn("kugou sidecar is not ready; kugou login falls back to pure Go",
+					"err", err, "hint", "cd deploy/kugou && npm install")
+			} else {
+				kugouReady = true
+			}
+			kugouCancel()
+		} else {
+			kugouReady = kugouSidecar.Status(ctx).Healthy
+		}
+		defer kugouSidecar.Stop()
+	}
+
+	// QQ sidecar 的登录态默认只在内存里，进程一重启就失效（每次都要重新扫码）。
+	// 它自带加密落盘的会话仓库，但要求同时给两个环境变量才启用：
+	//   QQ_AUTH_SESSION_PATH  加密后的会话文件
+	//   QQ_SESSION_SECRET     加密密钥（必须稳定，否则重启后解不开）
+	// 密钥我们只生成一次并存在数据目录里（0600），之后每次复用。
+	qqEnv := map[string]string{
+		"QQ_AUTH_SESSION_PATH": filepath.Join(cfg.DataDir, "qq-auth-session.enc"),
+	}
+	if secret, keyErr := loadOrCreateSecret(filepath.Join(cfg.DataDir, "qq-session.key")); keyErr != nil {
+		log.Warn("qq session secret unavailable; QQ login will not survive restarts", "err", keyErr)
+	} else {
+		qqEnv["QQ_SESSION_SECRET"] = secret
+	}
+	// QQ 音乐账号走 sidecar（完整 ptlogin/微信/musicu）；没装就回退 music-lib。
+	qqSidecar, qqErr := upstream.New(upstream.Options{
+		Name:      "qq",
+		Dir:       cfg.QQ.Dir,
+		Script:    cfg.QQ.Script,
+		Args:      []string{"-r", "ts-node/register/transpile-only"},
+		NodeBin:   cfg.QQ.NodeBin,
+		Port:      cfg.QQ.Port,
+		BaseURL:   cfg.QQ.BaseURL,
+		AutoStart: cfg.QQ.AutoStart,
+		// 探针必须是幂等端点：/login/qr/key 每次都会生成一个 unikey。
+		HealthPath:   "/login/channels",
+		StartTimeout: cfg.QQ.StartTimeout,
+		Env:          qqEnv,
+		Log:          log,
+	})
+	qqReady := false
+	if qqErr != nil {
+		log.Warn("qq sidecar config invalid; falling back to music-lib", "err", qqErr)
+	} else {
+		sidecars = append(sidecars, qqSidecar)
+		if cfg.QQ.AutoStart {
+			qqCtx, qqCancel := context.WithTimeout(ctx, cfg.QQ.StartTimeout+15*time.Second)
+			if err := qqSidecar.Ensure(qqCtx); err != nil {
+				log.Warn("qq sidecar is not ready; qq login falls back to music-lib",
+					"err", err, "hint", "cd deploy/qq && npm install --ignore-scripts")
+			} else {
+				qqReady = true
+			}
+			qqCancel()
+		} else {
+			qqReady = qqSidecar.Status(ctx).Healthy
+		}
+		defer qqSidecar.Stop()
+	}
+
+	// 只有 sidecar 真的可用时才把登录/播放交给它，否则 capabilities 会谎报 sms。
+	neteaseBase, kugouBase, qqBase := "", "", ""
+	if neteaseReady {
+		neteaseBase = cfg.Netease.BaseURL
+	}
+	if kugouReady {
+		kugouBase = cfg.Kugou.BaseURL
+	}
+	if !neteaseReady {
+		log.Warn("netease sidecar unavailable; login/playback run in pure-Go mode (no sms)")
+	}
+	if !kugouReady {
+		log.Warn("kugou sidecar unavailable; login runs in pure-Go mode (qr only)")
+	}
+	if qqReady {
+		qqBase = cfg.QQ.BaseURL
+	} else {
+		log.Warn("qq sidecar unavailable; qq login runs on music-lib (qr confirm may fail)")
+	}
+
 	// 音乐能力目录：适配器显式装配，服务只认接口。
 	httpClient := httpx.NewClient(cfg.Netease.RequestTimeout)
 	catalogService := catalog.NewService(
-		neteaseadapter.New(httpClient),
-		tencentadapter.New(httpClient),
-		kuguoadapter.New(httpClient),
-		kuwoadapter.New(httpClient),
+		neteaseadapter.New(httpClient, neteaseBase),
+		tencentadapter.New(httpClient, qqapi.New(qqBase, cfg.QQ.RequestTimeout)),
+		kuguoadapter.New(httpClient, kugouapi.New(kugouBase, cfg.Kugou.RequestTimeout)),
 	).WithLogger(log)
 
 	authService := auth.NewService(
-		authnetease.New(cfg.Netease.BaseURL),
-		authqq.New(),
-		authkugou.New(),
-		authkuwo.New(),
+		authnetease.New(neteaseBase, cfg.Netease.RequestTimeout),
+		authqq.New(qqBase, cfg.QQ.RequestTimeout),
+		authkugou.New(kugouBase, cfg.Kugou.RequestTimeout),
 	)
 
 	api := httpapi.New(cfg, registry, store, sidecars, catalogService, authService, log)
@@ -202,4 +309,28 @@ func newLogger(level, logFile string) (*slog.Logger, io.Closer) {
 
 	handler := slog.NewTextHandler(io.MultiWriter(writers...), &slog.HandlerOptions{Level: lvl})
 	return slog.New(handler), closer
+}
+
+// loadOrCreateSecret 读取（或首次生成）一个只有当前用户可读的密钥文件。
+// QQ sidecar 用它加密落盘的登录会话；密钥换了旧文件就解不开，所以必须稳定复用。
+func loadOrCreateSecret(path string) (string, error) {
+	if raw, err := os.ReadFile(path); err == nil {
+		if secret := strings.TrimSpace(string(raw)); secret != "" {
+			return secret, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	secret := hex.EncodeToString(buf)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(path, []byte(secret+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	return secret, nil
 }

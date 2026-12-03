@@ -1,0 +1,33 @@
+.DS_Store
+node_modules
+*.log
+
+# npm run build:js 的 JavaScript 产物（Docker / Electron 运行时用，不提交）
+dist/
+# 同一次构建的 ESM 产物，只经由 ./serverless 子路径消费
+dist-esm/
+
+.idea/
+# package-lock.json
+
+.vscode
+coverage/
+test-results/
+.trae/specs
+# QQ 原生扫码登录的 Android device context（含 QIMEI 等装置识别值，不得提交）
+.auth-state/
+
+# 本地开发工具配置，与项目源码无关，不进仓库
+.claude/
+.skills/
+
+# Folia 接入清单只留在本地开发文档，不入库
+/docs/folia-integration.md
+
+# wrangler dev / vercel dev 本机试跑时生成的目录，不是正式的部署配置，不进仓库
+.gate-probe/
+.vercel/
+.wrangler/
+
+# 行为比对（scripts/compat）下载的基准包与结果，不进仓库
+.compat/

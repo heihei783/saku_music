@@ -64,7 +64,7 @@ func newAuthGateway(t *testing.T, providers ...auth.Provider) (*httptest.Server,
 func TestAuthCapabilitiesAndQRRouting(t *testing.T) {
 	gw, _ := newAuthGateway(t,
 		stubAuth{platform: auth.Netease, caps: auth.Capabilities{QR: true, Cookie: true}},
-		stubAuth{platform: auth.Kuwo, caps: auth.Capabilities{Cookie: true}},
+		stubAuth{platform: auth.Kugou, caps: auth.Capabilities{Cookie: true}},
 	)
 
 	var caps struct {
@@ -74,10 +74,10 @@ func TestAuthCapabilitiesAndQRRouting(t *testing.T) {
 			Cookie bool `json:"cookie"`
 		} `json:"capabilities"`
 	}
-	if code := getJSON(t, gw, "/api/v1/auth/kuwo/capabilities", &caps); code != http.StatusOK {
+	if code := getJSON(t, gw, "/api/v1/auth/kugou/capabilities", &caps); code != http.StatusOK {
 		t.Fatalf("capabilities: %d", code)
 	}
-	if caps.Provider != "kuwo" || caps.Capabilities.QR || !caps.Capabilities.Cookie {
+	if caps.Provider != "kugou" || caps.Capabilities.QR || !caps.Capabilities.Cookie {
 		t.Fatalf("unexpected capabilities: %+v", caps)
 	}
 
@@ -106,10 +106,10 @@ func TestAuthCapabilitiesAndQRRouting(t *testing.T) {
 }
 
 func TestAuthCookieLoginPersistsSession(t *testing.T) {
-	gw, store := newAuthGateway(t, stubAuth{platform: auth.Kuwo, caps: auth.Capabilities{Cookie: true}})
+	gw, store := newAuthGateway(t, stubAuth{platform: auth.Kugou, caps: auth.Capabilities{Cookie: true}})
 
 	body := bytes.NewBufferString(`{"cookie":"kw_token=abc; userid=7"}`)
-	resp, err := http.Post(gw.URL+"/api/v1/auth/kuwo/cookie", "application/json", body)
+	resp, err := http.Post(gw.URL+"/api/v1/auth/kugou/cookie", "application/json", body)
 	if err != nil {
 		t.Fatalf("cookie login: %v", err)
 	}
@@ -125,18 +125,18 @@ func TestAuthCookieLoginPersistsSession(t *testing.T) {
 	if !ok {
 		t.Fatal("session not stored")
 	}
-	if sess.Cookie("kuwo") != "kw_token=abc; userid=7" {
+	if sess.Cookie("kugou") != "kw_token=abc; userid=7" {
 		t.Fatalf("cookie not persisted: %+v", sess.Cookies)
 	}
-	if account := sess.Account("kuwo"); account == nil || account.Nickname != "saku-user" {
+	if account := sess.Account("kugou"); account == nil || account.Nickname != "saku-user" {
 		t.Fatalf("account not persisted: %+v", account)
 	}
 }
 
 func TestAuthCookieLoginRejectsEmpty(t *testing.T) {
-	gw, _ := newAuthGateway(t, stubAuth{platform: auth.Kuwo, caps: auth.Capabilities{Cookie: true}})
+	gw, _ := newAuthGateway(t, stubAuth{platform: auth.Kugou, caps: auth.Capabilities{Cookie: true}})
 	body := bytes.NewBufferString(`{"cookie":""}`)
-	resp, err := http.Post(gw.URL+"/api/v1/auth/kuwo/cookie", "application/json", body)
+	resp, err := http.Post(gw.URL+"/api/v1/auth/kugou/cookie", "application/json", body)
 	if err != nil {
 		t.Fatalf("cookie login: %v", err)
 	}
@@ -147,11 +147,11 @@ func TestAuthCookieLoginRejectsEmpty(t *testing.T) {
 }
 
 func TestAuthStatusUnauthorizedIs200(t *testing.T) {
-	gw, _ := newAuthGateway(t, stubAuth{platform: auth.Kuwo, caps: auth.Capabilities{Cookie: true}})
+	gw, _ := newAuthGateway(t, stubAuth{platform: auth.Kugou, caps: auth.Capabilities{Cookie: true}})
 	var payload struct {
 		LoggedIn bool `json:"loggedIn"`
 	}
-	if code := getJSON(t, gw, "/api/v1/auth/kuwo/status", &payload); code != http.StatusOK {
+	if code := getJSON(t, gw, "/api/v1/auth/kugou/status", &payload); code != http.StatusOK {
 		t.Fatalf("status: %d", code)
 	}
 	if payload.LoggedIn {

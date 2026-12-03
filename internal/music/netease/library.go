@@ -280,3 +280,107 @@ func sliceIDs(ids []int64, offset, limit int) []int64 {
 	}
 	return ids[offset:end]
 }
+
+// LikeTrack 收藏或取消收藏一首网易云曲目（/like）。
+func (p *Provider) LikeTrack(ctx context.Context, cookie, trackID string, liked bool) error {
+	trackID = strings.TrimSpace(trackID)
+	if trackID == "" {
+		return music.ErrBadRequest("缺少曲目 id")
+	}
+	flag := "false"
+	if liked {
+		flag = "true"
+	}
+	reply, err := p.client.Call(ctx, cookie, http.MethodGet, "/like",
+		url.Values{"id": {trackID}, "like": {flag}}, nil, "")
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Code    int       `json:"code"`
+		Msg     string    `json:"msg"`
+		Message string    `json:"message"`
+		Data    *riskData `json:"data"`
+	}
+	if err := decode(reply, &body); err != nil {
+		return err
+	}
+	if body.Code < 0 {
+		return riskError(body.Code, firstNonEmpty(body.Message, body.Msg), body.Data)
+	}
+	if body.Code == 301 {
+		return music.ErrUnauthorized("请先登录网易云").WithProvider(ProviderID)
+	}
+	if body.Code != 200 {
+		return music.NewError(http.StatusBadGateway, music.CodeUpstreamError,
+			"网易云收藏操作失败（code=%d）", body.Code).WithProvider(ProviderID)
+	}
+	return nil
+}
+
+// Discover 拉取网易云发现页（每日推荐 + 推荐歌单 + 排行榜）。
+func (p *Provider) Discover(ctx context.Context, cookie string) (daily []music.Track, playlists []music.PlaylistRef, toplists []music.PlaylistRef, err error) {
+	if strings.TrimSpace(cookie) != "" {
+		if reply, e := p.client.Call(ctx, cookie, http.MethodGet, "/recommend/songs", url.Values{}, nil, ""); e == nil {
+			var dBody struct {
+				Code int `json:"code"`
+				Data struct {
+					DailySongs []songHit `json:"dailySongs"`
+				} `json:"data"`
+			}
+			if decode(reply, &dBody) == nil && dBody.Code == 200 {
+				for _, hit := range dBody.Data.DailySongs {
+					daily = append(daily, normalizeSong(hit))
+				}
+			}
+		}
+	}
+	if reply, e := p.client.Call(ctx, cookie, http.MethodGet, "/personalized", url.Values{"limit": {"12"}}, nil, ""); e == nil {
+		var pBody struct {
+			Code   int `json:"code"`
+			Result []struct {
+				ID         int64  `json:"id"`
+				Name       string `json:"name"`
+				PicURL     string `json:"picUrl"`
+				TrackCount int    `json:"trackCount"`
+			} `json:"result"`
+		}
+		if decode(reply, &pBody) == nil && pBody.Code == 200 {
+			for _, r := range pBody.Result {
+				playlists = append(playlists, music.PlaylistRef{
+					ID:         strconv.FormatInt(r.ID, 10),
+					Name:       r.Name,
+					CoverURL:   r.PicURL,
+					TrackCount: r.TrackCount,
+				})
+			}
+		}
+	}
+	if reply, e := p.client.Call(ctx, cookie, http.MethodGet, "/toplist", url.Values{}, nil, ""); e == nil {
+		var tBody struct {
+			Code int `json:"code"`
+			List []struct {
+				ID          int64  `json:"id"`
+				Name        string `json:"name"`
+				CoverImgURL string `json:"coverImgUrl"`
+				TrackCount  int    `json:"trackCount"`
+				Description string `json:"description"`
+			} `json:"list"`
+		}
+		if decode(reply, &tBody) == nil && tBody.Code == 200 {
+			for _, t := range tBody.List {
+				toplists = append(toplists, music.PlaylistRef{
+					ID:          strconv.FormatInt(t.ID, 10),
+					Name:        t.Name,
+					CoverURL:    t.CoverImgURL,
+					TrackCount:  t.TrackCount,
+					Description: t.Description,
+				})
+				if len(toplists) >= 12 {
+					break
+				}
+			}
+		}
+	}
+	return daily, playlists, toplists, nil
+}

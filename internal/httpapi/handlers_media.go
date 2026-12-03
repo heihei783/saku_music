@@ -2,9 +2,11 @@ package httpapi
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/heihei783/saku_music/internal/music"
 )
@@ -17,6 +19,21 @@ import (
 //   - 播放地址带时效签名，经网关转发可以统一补头、统一日志。
 //
 // 支持 Range，所以拖动进度条、边下边播都正常。
+
+// mediaClient 专供音视频代理：不能设 Client.Timeout（会截断长音频），
+// 但握手和响应头必须有上限，否则慢上游会一直占着 goroutine 与连接。
+var mediaClient = &http.Client{
+	Transport: &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ResponseHeaderTimeout: 15 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConnsPerHost:   8,
+		TLSHandshakeTimeout:   8 * time.Second,
+	},
+}
 
 func (s *Server) handleAudio(w http.ResponseWriter, r *http.Request) {
 	raw := strings.TrimSpace(r.URL.Query().Get("url"))
@@ -46,7 +63,9 @@ func (s *Server) handleAudio(w http.ResponseWriter, r *http.Request) {
 		req.Header.Set("Range", rng)
 	}
 
-	client := &http.Client{Timeout: 0} // 长音频，靠 ctx 取消
+	// 长音频不能设 Client.Timeout（会截断），但握手与响应头必须有上限，
+	// 否则慢上游会一直占着 goroutine 与连接。
+	client := mediaClient
 	resp, err := client.Do(req)
 	if err != nil {
 		writeError(w, r, music.NewError(http.StatusBadGateway, music.CodeUpstreamError, "拉取媒体失败：%v", err))

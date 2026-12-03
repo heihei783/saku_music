@@ -35,19 +35,19 @@ func (f *fakeProvider) Profile(context.Context, string) (*auth.Profile, error) {
 func TestServiceRoutesPlatforms(t *testing.T) {
 	svc := auth.NewService(
 		&fakeProvider{platform: auth.Netease, caps: auth.Capabilities{QR: true, Cookie: true}},
-		&fakeProvider{platform: auth.Kuwo, caps: auth.Capabilities{Cookie: true}},
+		&fakeProvider{platform: auth.Kugou, caps: auth.Capabilities{Cookie: true}},
 	)
 	platforms := svc.Platforms()
-	if len(platforms) != 2 || platforms[0] != auth.Kuwo || platforms[1] != auth.Netease {
+	if len(platforms) != 2 || platforms[0] != auth.Kugou || platforms[1] != auth.Netease {
 		t.Fatalf("unexpected platforms: %v", platforms)
 	}
 
 	if _, err := svc.BeginQR(context.Background(), auth.Netease); err != nil {
 		t.Fatalf("netease qr: %v", err)
 	}
-	// 酷我没声明 QR，服务层直接拒绝。
-	if _, err := svc.BeginQR(context.Background(), auth.Kuwo); err == nil {
-		t.Fatal("kuwo qr should be rejected")
+	// 声明了 Cookie-only 的平台，服务层直接拒绝扫码。
+	if _, err := svc.BeginQR(context.Background(), auth.Kugou); err == nil {
+		t.Fatal("kugou qr should be rejected")
 	}
 	if _, err := svc.Get("qq"); err == nil {
 		t.Fatal("unknown platform should error")
@@ -63,8 +63,8 @@ func TestServiceRoutesPlatforms(t *testing.T) {
 }
 
 func TestCapabilities(t *testing.T) {
-	svc := auth.NewService(&fakeProvider{platform: auth.Kuwo, caps: auth.Capabilities{Cookie: true}})
-	caps, err := svc.Capabilities(auth.Kuwo)
+	svc := auth.NewService(&fakeProvider{platform: auth.Kugou, caps: auth.Capabilities{Cookie: true}})
+	caps, err := svc.Capabilities(auth.Kugou)
 	if err != nil || caps.QR || !caps.Cookie {
 		t.Fatalf("unexpected capabilities: %+v err=%v", caps, err)
 	}

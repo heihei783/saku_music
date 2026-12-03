@@ -25,13 +25,42 @@ var imageHostAllowlist = []string{
 	"music.126.net",  // 网易云图片 CDN：p1/p2/p3/p4.music.126.net
 	"music.163.com",  // 网易云主站静态图
 	"gtimg.cn",       // QQ 音乐图片 CDN：y.gtimg.cn
-	"qpic.cn",        // QQ 音乐头像
-	"qqmusic.qq.com", // QQ 音乐音频 CDN
-	"kugou.com",      // 酷狗（封面 imge.kugou.com / 音频 trackercdn.kugou.com）
-	"kuwo.cn",        // 酷我（封面 img1.kuwo.cn / 音频 *.kuwo.cn）
+	"qpic.cn",        // QQ 音乐头像/歌单封面
+	"qlogo.cn",       // QQ / 微信头像（thirdqq.qlogo.cn / wx.qlogo.cn）
+	"qq.com",         // QQ 音乐主站静态图
+	"qqmusic.qq.com", // QQ 音乐 CDN
+	"kugou.com",      // 酷狗（imge.kugou.com / imgessl.kugou.com / singerimg.kugou.com）
 }
 
-// imageHostSuffixes 对应 imageHostAllowlist，用后缀匹配避免伪造域名。
+var imageHTTPClient = &http.Client{
+	Timeout: 15 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     90 * time.Second,
+	},
+}
+
+func isNeteaseImageHost(host string) bool {
+	host = strings.ToLower(host)
+	return host == "music.126.net" || strings.HasSuffix(host, ".music.126.net") ||
+		host == "music.163.com" || strings.HasSuffix(host, ".music.163.com")
+}
+
+func imageRefererForHost(host string) string {
+	host = strings.ToLower(host)
+	switch {
+	case strings.Contains(host, "gtimg.cn") || strings.Contains(host, "qpic.cn") ||
+		strings.Contains(host, "qlogo.cn") || strings.Contains(host, "qq.com"):
+		return "https://y.qq.com/"
+	case strings.Contains(host, "kugou.com"):
+		return "https://www.kugou.com/"
+	default:
+		return "https://music.163.com/"
+	}
+}
+
+// imageHostAllowed 用后缀匹配避免伪造域名（evil-gtimg.cn 会被拒绝）。
 func imageHostAllowed(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if host == "" {
@@ -49,44 +78,52 @@ func imageHostAllowed(host string) bool {
 	return false
 }
 
+const maxImageBytes = 12 << 20
+
+// handleImage 代理封面/头像。
 func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 	raw := strings.TrimSpace(r.URL.Query().Get("url"))
 	if raw == "" {
 		writeError(w, r, music.ErrBadRequest("缺少 url 参数"))
 		return
 	}
+	if strings.HasPrefix(raw, "//") {
+		raw = "https:" + raw
+	}
+	// w 给了就必须合法：静默忽略会让调用方以为缩略图生效了。
+	width := 0
+	if v := strings.TrimSpace(r.URL.Query().Get("w")); v != "" {
+		parsed, convErr := strconv.Atoi(v)
+		if convErr != nil || parsed < 1 || parsed > 2048 {
+			writeError(w, r, music.ErrBadRequest("w 必须是 1-2048 的整数"))
+			return
+		}
+		width = parsed
+	}
+	if strings.Contains(raw, "{size}") {
+		sz := 400
+		if width > 0 {
+			sz = width
+		}
+		raw = strings.ReplaceAll(raw, "{size}", strconv.Itoa(sz))
+	}
 	target, err := url.Parse(raw)
-	if err != nil {
+	if err != nil || (target.Scheme != "http" && target.Scheme != "https") {
 		writeError(w, r, music.ErrBadRequest("url 不是合法地址"))
 		return
 	}
-	if target.Scheme != "http" && target.Scheme != "https" {
-		writeError(w, r, music.ErrBadRequest("只支持 http(s) 图片地址"))
+	host := target.Hostname()
+	if !imageHostAllowed(host) {
+		writeError(w, r, music.ErrBadRequest("不在图片白名单内的域名：%s", host))
 		return
 	}
-	if !imageHostAllowed(target.Hostname()) {
-		writeError(w, r, music.ErrBadRequest("不在图片白名单内的域名：%s", target.Hostname()))
-		return
-	}
-
-	// 网易云 CDN 支持 ?param=<w>y<w> 做服务端缩放，头像列表用得上。
-	if width, err := queryInt(r, "w", 0, 0, 2048); err == nil && width > 0 {
-		q := target.Query()
-		q.Set("param", strconv.Itoa(width)+"y"+strconv.Itoa(width))
-		target.RawQuery = q.Encode()
-	}
-
-	client := &http.Client{
-		Timeout: 15 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return http.ErrUseLastResponse
-			}
-			if !imageHostAllowed(req.URL.Hostname()) {
-				return http.ErrUseLastResponse
-			}
-			return nil
-		},
+	if width > 0 && isNeteaseImageHost(host) {
+		// 仅网易云支持 ?param=WxH；QQ/酷狗带签名参数时附加 param 会导致 400/403。
+		query := target.Query()
+		if query.Get("param") == "" {
+			query.Set("param", strconv.Itoa(width)+"x"+strconv.Itoa(width))
+			target.RawQuery = query.Encode()
+		}
 	}
 
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target.String(), nil)
@@ -94,33 +131,25 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, music.ErrBadRequest("构造图片请求失败"))
 		return
 	}
-	// 各平台通用的防盗链绕行头。
-	req.Header.Set("Referer", "https://music.163.com/")
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) saku_music/0.1")
-	req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+	req.Header.Set("Referer", imageRefererForHost(host))
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36")
 
-	resp, err := client.Do(req)
+	resp, err := imageHTTPClient.Do(req)
 	if err != nil {
 		writeError(w, r, music.NewError(http.StatusBadGateway, music.CodeUpstreamError, "拉取图片失败：%v", err))
 		return
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode >= 400 {
 		writeError(w, r, music.NewError(http.StatusBadGateway, music.CodeUpstreamError,
 			"上游图片返回 %d", resp.StatusCode))
 		return
 	}
 
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "image/jpeg"
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
 	}
-	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
-	if etag := resp.Header.Get("ETag"); etag != "" {
-		w.Header().Set("ETag", etag)
-	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, io.LimitReader(resp.Body, 12<<20))
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, maxImageBytes))
 }

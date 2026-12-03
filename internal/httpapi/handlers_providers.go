@@ -35,7 +35,6 @@ var providerNames = map[catalog.Platform]string{
 	catalog.Netease: "网易云音乐",
 	catalog.Tencent: "QQ 音乐",
 	catalog.Kugou:   "酷狗音乐",
-	catalog.Kuwo:    "酷我音乐",
 }
 
 // handleProviders 汇总曲库层（catalog）与账号层（auth），
@@ -102,7 +101,9 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		view.LoggedIn = strings.TrimSpace(sess.Cookie(string(platform))) != ""
+		if sess != nil {
+			view.LoggedIn = strings.TrimSpace(sess.Cookie(string(platform))) != ""
+		}
 		views = append(views, view)
 	}
 

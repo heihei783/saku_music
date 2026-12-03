@@ -24,7 +24,9 @@ import (
 	"github.com/heihei783/saku_music/internal/auth"
 	"github.com/heihei783/saku_music/internal/catalog"
 	"github.com/heihei783/saku_music/internal/config"
+	"github.com/heihei783/saku_music/internal/kugouapi"
 	"github.com/heihei783/saku_music/internal/music"
+	"github.com/heihei783/saku_music/internal/qqapi"
 	"github.com/heihei783/saku_music/internal/session"
 	"github.com/heihei783/saku_music/internal/upstream"
 )
@@ -40,9 +42,13 @@ type Server struct {
 	sidecars []*upstream.Sidecar
 	catalog  *catalog.Service
 	auth     *auth.Service
-	log      *slog.Logger
-	started  time.Time
-	handler  http.Handler
+	// qq 是 QQ 音乐 sidecar 的客户端：个人库与播放地址都靠它（公开接口匿名拿不到）。
+	qq *qqapi.Client
+	// kugou 同理：个人歌单与"我喜欢"都要登录 cookie。
+	kugou   *kugouapi.Client
+	log     *slog.Logger
+	started time.Time
+	handler http.Handler
 }
 
 // New builds the HTTP layer. Handler() must be called after all sidecars are
@@ -56,6 +62,8 @@ func New(cfg config.Config, reg *music.Registry, sessions *session.Store, sideca
 		reg:      reg,
 		sessions: sessions,
 		sidecars: sidecars,
+		qq:       qqapi.New(cfg.QQ.BaseURL, cfg.QQ.RequestTimeout),
+		kugou:    kugouapi.New(cfg.Kugou.BaseURL, cfg.Kugou.RequestTimeout),
 		catalog:  cat,
 		auth:     authSvc,
 		log:      log,
@@ -83,13 +91,21 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/auth/{provider}/status", s.handleAuthStatus)
 	mux.HandleFunc("POST /api/v1/auth/{provider}/logout", s.handleLogout)
 	mux.HandleFunc("POST /api/v1/auth/{provider}/cookie", s.handleCookieLogin)
+	mux.HandleFunc("POST /api/v1/auth/{provider}/sms/send", s.handleSMSSend)
+	mux.HandleFunc("POST /api/v1/auth/{provider}/sms/login", s.handleSMSLogin)
 
-	// 个人音乐库
+	// 个人音乐库与曲库详情
 	mux.HandleFunc("GET /api/v1/me/liked", s.handleMeLiked)
+	mux.HandleFunc("POST /api/v1/me/like", s.handleLike)
 	mux.HandleFunc("GET /api/v1/me/playlists", s.handleMePlaylists)
 	mux.HandleFunc("GET /api/v1/playlists/{id}", s.handlePlaylist)
+	mux.HandleFunc("GET /api/v1/albums/{id}", s.handleAlbum)
+	mux.HandleFunc("GET /api/v1/artists/{id}", s.handleArtist)
+	mux.HandleFunc("GET /api/v1/discover", s.handleDiscover)
+	mux.HandleFunc("POST /api/v1/auth/kugou/vip/checkin", s.handleKugouVIPCheckin)
 
 	// 静态资源代理（封面 / 头像 / 音频，绕过防盗链与混合内容）
+	mux.HandleFunc("GET /api/v1/qr", s.handleQRImage)
 	mux.HandleFunc("GET /api/v1/image", s.handleImage)
 	mux.HandleFunc("GET /api/v1/audio", s.handleAudio)
 
@@ -197,21 +213,58 @@ func (s *Server) logMW(next http.Handler) http.Handler {
 
 func (s *Server) corsMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if origin := r.Header.Get("Origin"); origin != "" {
+		origin := r.Header.Get("Origin")
+		allowed := origin != "" && s.originAllowed(origin)
+		if allowed {
+			// 只对白名单回显，且只在白名单内才允许携带凭据；
+			// 否则任意站点都能带着 saku_sid 发起跨源请求读响应。
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Add("Vary", "Origin")
 			w.Header().Set("Access-Control-Expose-Headers", SessionHeader+", X-Request-Id")
 		}
+		if origin != "" {
+			w.Header().Add("Vary", "Origin")
+		}
 		if r.Method == http.MethodOptions {
-			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type,Authorization,"+SessionHeader+",X-Requested-With")
-			w.Header().Set("Access-Control-Max-Age", "600")
+			if allowed {
+				w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type,Authorization,"+SessionHeader+",X-Requested-With")
+				w.Header().Set("Access-Control-Max-Age", "600")
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// originAllowed 判断跨源来源是否在白名单内。
+//
+// 默认只放行本机回环地址（studio 是同源打开，不需要 CORS）；
+// 额外来源用 SAKU_ALLOWED_ORIGINS 逗号分隔配置。
+func (s *Server) originAllowed(origin string) bool {
+	normalized := strings.TrimRight(strings.ToLower(origin), "/")
+	for _, allowed := range s.cfg.AllowedOrigins {
+		if strings.TrimRight(strings.ToLower(allowed), "/") == normalized {
+			return true
+		}
+	}
+	// 本机回环：http(s)://127.0.0.1[:port] / localhost[:port]
+	rest, ok := strings.CutPrefix(normalized, "http://")
+	if !ok {
+		rest, ok = strings.CutPrefix(normalized, "https://")
+	}
+	if !ok {
+		return false
+	}
+	host := rest
+	if i := strings.IndexByte(host, '/'); i >= 0 {
+		host = host[:i]
+	}
+	if h, _, found := strings.Cut(host, ":"); found {
+		host = h
+	}
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
 
 /* ----------------------------------------------------------------- helpers */
@@ -348,4 +401,39 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		payload.Status = "degraded"
 	}
 	writeJSON(w, http.StatusOK, payload)
+}
+
+// sidecarFor 按 provider 名找它的 sidecar（名字沿用 upstream.Options.Name）。
+func (s *Server) sidecarFor(provider string) *upstream.Sidecar {
+	// provider 名和 sidecar 名不完全一样：tencent 的 sidecar 叫 qq
+	aliases := map[string]string{"tencent": "qq"}
+	name := provider
+	if alias, ok := aliases[provider]; ok {
+		name = alias
+	}
+	for _, sc := range s.sidecars {
+		if sc.Name() == name || sc.Name() == provider {
+			return sc
+		}
+	}
+	return nil
+}
+
+// kickSidecar 在后台把 sidecar 拉起来。QQ 的 ts-node 冷启动要几十秒，
+// 这里不阻塞请求：先返回 503 让前端自动重试，进程起来了下一次就成了。
+func (s *Server) kickSidecar(provider string) {
+	sc := s.sidecarFor(provider)
+	if sc == nil {
+		return
+	}
+	go func() {
+		// 注意：不能给这个 ctx 加超时/取消。upstream.Start 用 exec.CommandContext
+		// 绑定 ctx，ctx 一取消子进程就被杀 —— 之前 sidecar "启动成功后立刻消失"
+		// 就是这么来的。等待上限由 Sidecar.StartTimeout 自己兜。
+		if err := sc.Ensure(context.Background()); err != nil {
+			s.log.Warn("sidecar ensure failed", "sidecar", provider, "err", err)
+			return
+		}
+		s.log.Info("sidecar ready", "sidecar", provider)
+	}()
 }

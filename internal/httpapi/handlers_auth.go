@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,7 +21,8 @@ func authError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if domainErr, ok := err.(*auth.Error); ok {
+	domainErr := &auth.Error{}
+	if errors.As(err, &domainErr) {
 		code := music.CodeUpstreamError
 		status := http.StatusBadGateway
 		switch domainErr.Code {
@@ -30,6 +33,14 @@ func authError(err error) error {
 		case "unsupported":
 			code, status = music.CodeNotSupported, http.StatusNotImplemented
 		case "unknown_platform":
+			code, status = music.CodeBadRequest, http.StatusBadRequest
+		case "internal":
+			code, status = music.CodeInternal, http.StatusInternalServerError
+		case "unavailable":
+			// sidecar 冷启动/刚崩：503，前端据此自动重试几次
+			code, status = music.CodeUpstreamError, http.StatusServiceUnavailable
+		case "need_verify":
+			// 需要人机/安全验证：400 交给前端走"去验证"分支，而不是"验证码错误"。
 			code, status = music.CodeBadRequest, http.StatusBadRequest
 		}
 		converted := music.NewError(status, code, "%s", domainErr.Message)
@@ -53,7 +64,7 @@ func (s *Server) authProvider(r *http.Request) (auth.Platform, auth.Provider, er
 	}
 	provider, err := s.auth.Get(platform)
 	if err != nil {
-		return "", nil, catalogError(err)
+		return "", nil, authError(err)
 	}
 	return platform, provider, nil
 }
@@ -78,8 +89,14 @@ func (s *Server) handleQRLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	challenge, err := s.auth.BeginQR(r.Context(), platform)
+	channel := strings.TrimSpace(r.URL.Query().Get("channel"))
+	challenge, err := s.auth.BeginQRWithChannel(r.Context(), platform, channel)
 	if err != nil {
+		var domainErr *auth.Error
+		if errors.As(err, &domainErr) && domainErr.Code == "unavailable" {
+			// sidecar 冷启动/刚挂：后台拉起来，这一发先回 503 让前端自动重试
+			s.kickSidecar(string(platform))
+		}
 		writeError(w, r, authError(err))
 		return
 	}
@@ -104,6 +121,7 @@ func (s *Server) handleQRPoll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, authError(err))
 		return
 	}
+	s.fillProfile(r.Context(), platform, result, result.Cookie)
 	sess = s.persistLogin(sess, platform, result)
 	payload := map[string]any{
 		"provider": string(platform),
@@ -114,6 +132,9 @@ func (s *Server) handleQRPoll(w http.ResponseWriter, r *http.Request) {
 	if result.Profile != nil {
 		payload["account"] = toMusicAccount(result.Profile)
 	}
+	if isTrue(r.URL.Query().Get("debug")) {
+		payload["debug"] = string(result.Raw)
+	}
 	writeJSON(w, http.StatusOK, payload)
 }
 
@@ -122,6 +143,10 @@ func (s *Server) handleQRStream(w http.ResponseWriter, r *http.Request) {
 	platform, _, err := s.authProvider(r)
 	if err != nil {
 		writeError(w, r, err)
+		return
+	}
+	if provider, err := s.auth.Get(platform); err == nil && !provider.Capabilities().QR {
+		writeError(w, r, music.ErrNotSupported("%s 不支持扫码登录", platform))
 		return
 	}
 	key := strings.TrimSpace(r.URL.Query().Get("key"))
@@ -186,6 +211,7 @@ func (s *Server) handleQRStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if result.Status != lastStatus {
+				s.log.Info("qr status changed", "provider", string(platform), "status", string(result.Status), "message", result.Message)
 				lastStatus = result.Status
 				if !send("status", result) {
 					return
@@ -193,6 +219,7 @@ func (s *Server) handleQRStream(w http.ResponseWriter, r *http.Request) {
 			}
 			switch result.Status {
 			case auth.StatusSuccess:
+				s.fillProfile(r.Context(), platform, result, result.Cookie)
 				sess = s.persistLogin(sess, platform, result)
 				payload := map[string]any{
 					"provider": string(platform),
@@ -226,18 +253,38 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, payload)
 		return
 	}
-	profile, err := s.auth.Profile(r.Context(), platform, cookie)
+	// sidecar 挂起时不能让 /status 一直挂着：给它一个硬超时。
+	profileCtx, cancelProfile := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancelProfile()
+	profile, err := s.auth.Profile(profileCtx, platform, cookie)
 	if err != nil {
-		if domainErr, ok := err.(*auth.Error); ok && domainErr.Code == "unauthorized" {
+		domainErr := &auth.Error{}
+		if errors.As(err, &domainErr) && domainErr.Code == "unauthorized" {
+			// 上游明确说这份 cookie 已经无效：清掉它，别让状态栏一直"看似已登录"。
+			// （QQ 的 qqmusic_session 是 sidecar 内存里的会话，sidecar 一重启就失效。）
+			s.sessions.ClearProvider(sess.ID, string(platform))
+			if saveErr := s.sessions.Save(); saveErr != nil {
+				s.log.Warn("persist session after stale cookie", "err", saveErr, "provider", string(platform))
+			}
 			writeJSON(w, http.StatusOK, payload)
 			return
 		}
-		writeError(w, r, authError(err))
+		// 上游抖动/解析失败：既不能把已登录用户判成未登录，也不能直接 5xx。
+		// cookie 还在 = 登录态还在，只是暂时取不到昵称（sidecar 刚重启时很常见）。
+		payload["degraded"] = true
+		payload["loggedIn"] = true
+		if cached := sess.Account(string(platform)); cached != nil {
+			payload["account"] = cached
+		}
+		writeJSON(w, http.StatusOK, payload)
 		return
 	}
-	s.sessions.SetAccount(sess.ID, string(platform), toMusicAccount(profile))
+	if profile.UserID != "" {
+		s.sessions.SetAccount(sess.ID, string(platform), toMusicAccount(profile))
+	}
 	payload["loggedIn"] = true
-	payload["account"] = profile
+	payload["profile"] = profile
+	payload["account"] = toMusicAccount(profile)
 	writeJSON(w, http.StatusOK, payload)
 }
 
@@ -245,7 +292,7 @@ type cookieLoginRequest struct {
 	Cookie string `json:"cookie"`
 }
 
-// handleCookieLogin 用 cookie 登录（酷我只支持这条路径）。
+// handleCookieLogin 用 cookie 登录（任何平台都可以用这条兜底）。
 func (s *Server) handleCookieLogin(w http.ResponseWriter, r *http.Request) {
 	platform, provider, err := s.authProvider(r)
 	if err != nil {
@@ -266,7 +313,10 @@ func (s *Server) handleCookieLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, music.ErrBadRequest("缺少 cookie"))
 		return
 	}
-	profile, err := s.auth.Profile(r.Context(), platform, cookie)
+	// sidecar 挂起时不能让 /status 一直挂着：给它一个硬超时。
+	profileCtx, cancelProfile := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancelProfile()
+	profile, err := s.auth.Profile(profileCtx, platform, cookie)
 	if err != nil {
 		writeError(w, r, authError(err))
 		return
@@ -274,7 +324,9 @@ func (s *Server) handleCookieLogin(w http.ResponseWriter, r *http.Request) {
 	sess := sessionFrom(r.Context())
 	sess = s.sessions.SetCookie(sess.ID, string(platform), cookie)
 	s.sessions.SetAccount(sess.ID, string(platform), toMusicAccount(profile))
-	_ = s.sessions.Save()
+	if err := s.sessions.Save(); err != nil {
+		s.log.Warn("persist session after cookie login", "err", err, "provider", string(platform))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"provider": string(platform), "status": "success", "profile": profile,
 	})
@@ -288,7 +340,19 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess := sessionFrom(r.Context())
+	// QQ 的登录态在 sidecar 里（现在是加密落盘的）：只清网关这一侧，重启后
+	// 又会从文件里恢复回来，所以退出时要顺手让 sidecar 也登出。
+	if platform == auth.Tencent && s.qq != nil && s.qq.Enabled() {
+		if cookie := sess.Cookie(string(platform)); strings.TrimSpace(cookie) != "" {
+			if err := s.qq.Logout(r.Context(), cookie); err != nil {
+				s.log.Warn("qq sidecar logout failed", "err", err)
+			}
+		}
+	}
 	s.sessions.ClearProvider(sess.ID, string(platform))
+	if err := s.sessions.Save(); err != nil {
+		s.log.Warn("persist session after logout", "err", err, "provider", string(platform))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "provider": string(platform)})
 }
 
@@ -329,6 +393,9 @@ func (s *Server) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 	if result.Account != nil {
 		sess = s.sessions.SetAccount(sess.ID, providerID, result.Account)
 	}
+	if err := s.sessions.Save(); err != nil {
+		s.log.Warn("persist session after password login", "err", err, "provider", providerID)
+	}
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -340,12 +407,36 @@ type passwordLoginRequest struct {
 	CountryCode string `json:"countryCode"`
 }
 
+// fillProfile 保证登录成功时一定有 profile。
+//
+// 有些平台扫码成功后没有可用接口立刻取到昵称（或上游抖动），但"已登录"这件事
+// 已经成立：cookie 已经拿到。此时给一个最小 profile，避免前端因 account 为空
+// 而认为"扫码没反应"。
+func (s *Server) fillProfile(ctx context.Context, platform auth.Platform, result *auth.Result, cookie string) {
+	if result == nil || result.Status != auth.StatusSuccess || result.Profile != nil {
+		return
+	}
+	if cookie != "" {
+		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		if profile, err := s.auth.Profile(probeCtx, platform, cookie); err == nil && profile != nil {
+			result.Profile = profile
+			return
+		}
+	}
+	result.Profile = &auth.Profile{
+		Platform: platform,
+		Nickname: "已登录",
+	}
+}
+
 // persistLogin 把扫码结果里的 cookie / 资料写进会话。
 func (s *Server) persistLogin(sess *session.Session, platform auth.Platform, result *auth.Result) *session.Session {
 	if result.Cookie != "" {
 		sess = s.sessions.SetCookie(sess.ID, string(platform), result.Cookie)
 	}
-	if result.Profile != nil {
+	// 兜底 profile 的 UserID 可能为空：写进会话会让 /me/* 的缓存永远不命中。
+	if result.Profile != nil && result.Profile.UserID != "" {
 		s.sessions.SetAccount(sess.ID, string(platform), toMusicAccount(result.Profile))
 	}
 	if result.Status == auth.StatusSuccess {

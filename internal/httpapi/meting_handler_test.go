@@ -24,6 +24,7 @@ import (
 type stubAdapter struct {
 	risk bool
 	kind catalog.Capabilities
+	last catalog.Options
 }
 
 func newStub(platform catalog.Platform) stubAdapter {
@@ -48,7 +49,8 @@ func (s stubAdapter) rawBody() []byte {
 	return []byte(`{"code":200,"result":{"songs":[]}}`)
 }
 
-func (s stubAdapter) Search(context.Context, string, catalog.Options) (catalog.Result, error) {
+func (s stubAdapter) Search(_ context.Context, _ string, opt catalog.Options) (catalog.Result, error) {
+	s.last = opt
 	if s.risk {
 		e := catalog.NewError(catalog.CodeRisk, catalog.Netease, "网易云要求完成人机验证")
 		e.Link = "https://st.music.163.com/encrypt-pages"
@@ -57,7 +59,8 @@ func (s stubAdapter) Search(context.Context, string, catalog.Options) (catalog.R
 	return catalog.Result{Raw: s.rawBody(), Items: []catalog.Item{s.item()}}, nil
 }
 
-func (s stubAdapter) Fetch(_ context.Context, kind catalog.Kind, _ string, _ catalog.Options) (catalog.Result, error) {
+func (s stubAdapter) Fetch(_ context.Context, kind catalog.Kind, _ string, opt catalog.Options) (catalog.Result, error) {
+	s.last = opt
 	if !s.kind[kind] {
 		return catalog.Result{}, catalog.Unsupported(catalog.Netease, kind)
 	}

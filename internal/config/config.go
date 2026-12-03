@@ -34,8 +34,17 @@ type Config struct {
 	LogFile string
 	// MaxRawBody caps proxied raw-upstream request bodies.
 	MaxRawBody int64
+	// CookieSecure forces the Secure attribute on the session cookie (HTTPS 反代部署).
+	CookieSecure bool
+	// AllowedOrigins 是 CORS 白名单；为空时只允许本机回环地址。
+	AllowedOrigins []string
 	// Netease configures the 网易云音乐 (api-enhanced) upstream.
 	Netease NeteaseConfig
+	// Kugou configures the 酷狗 sidecar (MakcRe/KuGouMusicApi).
+	// RealIP 在酷狗侧不使用。
+	Kugou NeteaseConfig
+	// QQ configures the QQ 音乐 sidecar (@yakult-green-tea/qq-music-api).
+	QQ NeteaseConfig
 }
 
 // NeteaseConfig describes how the gateway reaches NeteaseCloudMusicApiEnhanced.
@@ -70,12 +79,14 @@ func (c Config) SessionStorePath() string {
 // missing and validates anything that must be valid before the gateway boots.
 func Load() (Config, error) {
 	cfg := Config{
-		Addr:       envString("ADDR", "127.0.0.1:8080"),
-		DataDir:    envString("DATA_DIR", ".data"),
-		SessionTTL: envDuration("SESSION_TTL", 30*24*time.Hour),
-		LogLevel:   strings.ToLower(envString("LOG_LEVEL", "info")),
-		LogFile:    envString("LOG_FILE", ""),
-		MaxRawBody: envBytes("MAX_RAW_BODY", 16<<20),
+		Addr:           envString("ADDR", "127.0.0.1:8080"),
+		DataDir:        resolveDataDir(),
+		SessionTTL:     envDuration("SESSION_TTL", 30*24*time.Hour),
+		LogLevel:       strings.ToLower(envString("LOG_LEVEL", "info")),
+		LogFile:        envString("LOG_FILE", ""),
+		MaxRawBody:     envBytes("MAX_RAW_BODY", 16<<20),
+		CookieSecure:   envBool("COOKIE_SECURE", false),
+		AllowedOrigins: splitList(envString("ALLOWED_ORIGINS", "")),
 	}
 
 	port := envInt("NETEASE_PORT", 3000)
@@ -96,6 +107,42 @@ func Load() (Config, error) {
 		RealIP:         envString("NETEASE_REAL_IP", ""),
 	}
 
+	// 酷狗 sidecar（MakcRe/KuGouMusicApi）：扫码、短信登录、用户信息都靠它。
+	kugouPort := envInt("KUGOU_PORT", 3100)
+	kugouBase, kugouSet := lookupString("KUGOU_BASE_URL")
+	if kugouBase == "" {
+		kugouBase = fmt.Sprintf("http://127.0.0.1:%d", kugouPort)
+		kugouSet = false
+	}
+	cfg.Kugou = NeteaseConfig{
+		BaseURL:        strings.TrimRight(kugouBase, "/"),
+		AutoStart:      envBool("KUGOU_AUTOSTART", !kugouSet),
+		Dir:            envString("KUGOU_DIR", filepath.Join("deploy", "kugou")),
+		Script:         envString("KUGOU_SCRIPT", "app.js"),
+		NodeBin:        envString("NODE_BIN", "node"),
+		Port:           kugouPort,
+		StartTimeout:   envDuration("KUGOU_START_TIMEOUT", 60*time.Second),
+		RequestTimeout: envDuration("KUGOU_REQUEST_TIMEOUT", 20*time.Second),
+	}
+
+	// QQ 音乐 sidecar：扫码/资料都靠它（ts-node 直接跑 src/app.ts）。
+	qqPort := envInt("QQ_PORT", 3200)
+	qqBase, qqSet := lookupString("QQ_BASE_URL")
+	if qqBase == "" {
+		qqBase = fmt.Sprintf("http://127.0.0.1:%d", qqPort)
+		qqSet = false
+	}
+	cfg.QQ = NeteaseConfig{
+		BaseURL:        strings.TrimRight(qqBase, "/"),
+		AutoStart:      envBool("QQ_AUTOSTART", !qqSet),
+		Dir:            envString("QQ_DIR", filepath.Join("deploy", "qq")),
+		Script:         envString("QQ_SCRIPT", "src/app.ts"),
+		NodeBin:        envString("NODE_BIN", "node"),
+		Port:           qqPort,
+		StartTimeout:   envDuration("QQ_START_TIMEOUT", 90*time.Second),
+		RequestTimeout: envDuration("QQ_REQUEST_TIMEOUT", 25*time.Second),
+	}
+
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -110,15 +157,33 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.Addr) == "" {
 		return errors.New("config: SAKU_ADDR must not be empty")
 	}
-	u, err := url.Parse(c.Netease.BaseURL)
-	if err != nil {
-		return fmt.Errorf("config: SAKU_NETEASE_BASE_URL is not a URL: %w", err)
+	for name, sidecar := range map[string]NeteaseConfig{
+		"SAKU_NETEASE_BASE_URL": c.Netease,
+		"SAKU_KUGOU_BASE_URL":   c.Kugou,
+		"SAKU_QQ_BASE_URL":      c.QQ,
+	} {
+		if strings.TrimSpace(sidecar.BaseURL) == "" {
+			continue
+		}
+		u, err := url.Parse(sidecar.BaseURL)
+		if err != nil {
+			return fmt.Errorf("config: %s is not a URL: %w", name, err)
+		}
+		if u.Scheme != "http" && u.Scheme != "https" {
+			return fmt.Errorf("config: %s must be http(s), got %q", name, u.Scheme)
+		}
+		if u.Host == "" {
+			return fmt.Errorf("config: %s is missing a host: %q", name, sidecar.BaseURL)
+		}
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("config: SAKU_NETEASE_BASE_URL must be http(s), got %q", u.Scheme)
-	}
-	if u.Host == "" {
-		return fmt.Errorf("config: SAKU_NETEASE_BASE_URL is missing a host: %q", c.Netease.BaseURL)
+	for name, port := range map[string]int{
+		"SAKU_NETEASE_PORT": c.Netease.Port,
+		"SAKU_KUGOU_PORT":   c.Kugou.Port,
+		"SAKU_QQ_PORT":      c.QQ.Port,
+	} {
+		if port < 1 || port > 65535 {
+			return fmt.Errorf("config: %s must be 1-65535, got %d", name, port)
+		}
 	}
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":
@@ -181,6 +246,21 @@ func lookupString(key string) (string, bool) {
 	return strings.TrimSpace(v), ok
 }
 
+// splitList 把逗号分隔的配置项拆成切片（去空、去空格）。
+func splitList(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
 func envString(key, def string) string {
 	if v, ok := lookupString(key); ok && v != "" {
 		return v
@@ -237,4 +317,41 @@ func envBytes(key string, def int64) int64 {
 		return def
 	}
 	return n
+}
+
+// resolveDataDir 决定会话快照放在哪里。
+//
+//  1. 显式 SAKU_DATA_DIR 优先；
+//  2. 当前目录已有历史 .data/sessions.json 就继续用它（升级不丢登录）；
+//  3. 否则落到"每用户"的配置目录，换工作目录 / 换个终端启动也不会掉会话。
+func resolveDataDir() string {
+	if v := strings.TrimSpace(envString("DATA_DIR", "")); v != "" {
+		return expandHome(v)
+	}
+	if _, err := os.Stat(filepath.Join(".data", "sessions.json")); err == nil {
+		if abs, err := filepath.Abs(".data"); err == nil {
+			return abs
+		}
+		return ".data"
+	}
+	if dir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(dir) != "" {
+		return filepath.Join(dir, "saku")
+	}
+	if abs, err := filepath.Abs(".data"); err == nil {
+		return abs
+	}
+	return ".data"
+}
+
+// expandHome 把 ~/xxx 展开成用户目录，其余原样返回。
+func expandHome(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				return home
+			}
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
 }

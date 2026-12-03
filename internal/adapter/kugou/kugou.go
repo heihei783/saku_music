@@ -14,19 +14,24 @@ import (
 
 	"github.com/heihei783/saku_music/internal/catalog"
 	"github.com/heihei783/saku_music/internal/httpx"
+	"github.com/heihei783/saku_music/internal/kugouapi"
 )
 
 var _ catalog.Adapter = (*Adapter)(nil)
 
 // Adapter 是酷狗平台实现。
-type Adapter struct{ client *http.Client }
+type Adapter struct {
+	client *http.Client
+	// kg 是 KuGouMusicApi sidecar 客户端；可用时搜索/专辑/歌词/播放地址优先走它。
+	kg *kugouapi.Client
+}
 
 // New 构造适配器。
-func New(client *http.Client) *Adapter {
+func New(client *http.Client, kg *kugouapi.Client) *Adapter {
 	if client == nil {
 		client = httpx.NewClient(0)
 	}
-	return &Adapter{client: client}
+	return &Adapter{client: client, kg: kg}
 }
 
 // Platform 实现 catalog.Adapter。
@@ -62,6 +67,17 @@ func (a *Adapter) post(ctx context.Context, target string, form url.Values, body
 	return httpx.Do(ctx, a.client, httpx.Request{Method: http.MethodPost, URL: target, Form: form, Headers: a.headers()})
 }
 
+// cookieValue 读单个 cookie 值。
+func cookieValue(cookie, name string) string {
+	for _, part := range strings.Split(cookie, ";") {
+		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if ok && strings.TrimSpace(key) == name {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
 func (a *Adapter) fail(err error, action string) error {
 	return catalog.Wrap(catalog.CodeUpstream, catalog.Kugou, err, "%s", action)
 }
@@ -70,6 +86,12 @@ func (a *Adapter) fail(err error, action string) error {
 
 // Search 实现 catalog.Adapter。
 func (a *Adapter) Search(ctx context.Context, keyword string, opt catalog.Options) (catalog.Result, error) {
+	if a.kg != nil && a.kg.Enabled() {
+		if items, err := a.kg.Search(ctx, keyword, opt.Page, opt.Limit, opt.Cookie); err == nil && len(items) > 0 {
+			return catalog.Result{Items: items}, nil
+		}
+	}
+
 	raw, err := a.get(ctx, "http://mobilecdn.kugou.com/api/v3/search/song", url.Values{
 		"api_ver": {"1"}, "area_code": {"1"}, "correct": {"1"}, "pagesize": {fmt.Sprint(opt.Limit)},
 		"plat": {"2"}, "tag": {"1"}, "sver": {"5"}, "showtype": {"10"},
@@ -89,6 +111,11 @@ func (a *Adapter) Fetch(ctx context.Context, kind catalog.Kind, id string, opt c
 	case catalog.KindSong:
 		return a.song(ctx, id)
 	case catalog.KindAlbum:
+		if a.kg != nil && a.kg.Enabled() {
+			if items, _, err := a.kg.AlbumSongs(ctx, id, 1, 100); err == nil && len(items) > 0 {
+				return catalog.Result{Items: items}, nil
+			}
+		}
 		raw, err := a.get(ctx, "http://mobilecdn.kugou.com/api/v3/album/song", url.Values{
 			"albumid": {id}, "area_code": {"1"}, "plat": {"2"},
 			"page": {"1"}, "pagesize": {"-1"}, "version": {"8990"},
@@ -102,6 +129,11 @@ func (a *Adapter) Fetch(ctx context.Context, kind catalog.Kind, id string, opt c
 		if limit <= 0 {
 			limit = 50
 		}
+		if a.kg != nil && a.kg.Enabled() {
+			if items, err := a.kg.ArtistSongs(ctx, id, 1, limit, opt.Cookie); err == nil && len(items) > 0 {
+				return catalog.Result{Items: items}, nil
+			}
+		}
 		raw, err := a.get(ctx, "http://mobilecdn.kugou.com/api/v3/singer/song", url.Values{
 			"singerid": {id}, "area_code": {"1"}, "page": {"1"}, "plat": {"0"},
 			"pagesize": {fmt.Sprint(limit)}, "version": {"8990"},
@@ -111,6 +143,33 @@ func (a *Adapter) Fetch(ctx context.Context, kind catalog.Kind, id string, opt c
 		}
 		return decodeList(raw)
 	case catalog.KindPlaylist:
+		if a.kg != nil && a.kg.Enabled() {
+			page := opt.Page
+			if page <= 0 {
+				page = 1
+			}
+			limit := opt.Limit
+			if limit <= 0 {
+				limit = 100
+			}
+			if tp, err := a.kg.PlaylistTracks(ctx, opt.Cookie, id, page, limit); err == nil && len(tp.Tracks) > 0 {
+				items := make([]catalog.Item, 0, len(tp.Tracks))
+				for _, t := range tp.Tracks {
+					artists := make([]string, 0, len(t.Artists))
+					for _, art := range t.Artists {
+						if art.Name != "" {
+							artists = append(artists, art.Name)
+						}
+					}
+					items = append(items, catalog.Item{
+						ID: t.ID, Name: t.Title, Artists: artists,
+						Album: t.Album.Name, PicID: t.Album.ID, Pic: t.Album.CoverURL,
+						URLID: t.ID, LyricID: t.ID, Source: catalog.Kugou, DurationMS: t.DurationMS,
+					})
+				}
+				return catalog.Result{Items: items}, nil
+			}
+		}
 		raw, err := a.get(ctx, "http://mobilecdn.kugou.com/api/v3/special/song", url.Values{
 			"specialid": {id}, "area_code": {"1"}, "page": {"1"}, "plat": {"2"},
 			"pagesize": {"-1"}, "version": {"8990"},
@@ -120,7 +179,7 @@ func (a *Adapter) Fetch(ctx context.Context, kind catalog.Kind, id string, opt c
 		}
 		return decodeList(raw)
 	case catalog.KindURL:
-		return a.mediaURL(ctx, id, opt.BR)
+		return a.mediaURL(ctx, id, opt)
 	case catalog.KindLyric:
 		return a.lyric(ctx, id)
 	case catalog.KindPic:
@@ -146,12 +205,33 @@ func (a *Adapter) song(ctx context.Context, id string) (catalog.Result, error) {
 	return catalog.Result{Raw: raw}, nil
 }
 
-func (a *Adapter) mediaURL(ctx context.Context, id string, br int) (catalog.Result, error) {
+func (a *Adapter) mediaURL(ctx context.Context, id string, opt catalog.Options) (catalog.Result, error) {
+	br := opt.BR
 	if br <= 0 {
 		br = 320
 	}
+	// sidecar 的 /song/url 与自己的 trackercdn 一样：匿名会被风控（20028）。
+	// 有登录 cookie 时优先用它，拿不到再回退旧实现。
+	if a.kg != nil && a.kg.Enabled() {
+		link, kgErr := a.kg.SongURLWithQuality(ctx, id, "", opt.Cookie, br)
+		if kgErr == nil && link != "" {
+			return catalog.Result{Media: &catalog.Media{URL: link, BR: br}}, nil
+		}
+		if _, isUpstream := kgErr.(*kugouapi.UpstreamError); isUpstream && cookieValue(opt.Cookie, "token") == "" {
+			return catalog.Result{}, catalog.NewError(catalog.CodeUnsupported, catalog.Kugou,
+				"酷狗没有返回播放地址：需要登录酷狗（匿名请求会被风控）")
+		}
+	}
+
+	// 匿名 trackercdn 只回 {"status":2}（无 url）；带 userid/token 才能拿地址。
+	userID := firstNonEmpty(cookieValue(opt.Cookie, "userid"), cookieValue(opt.Cookie, "KugooID"), "0")
+	token := firstNonEmpty(cookieValue(opt.Cookie, "token"), "")
+	vip := 0
+	if cookieValue(opt.Cookie, "vip_type") != "" || cookieValue(opt.Cookie, "is_vip") != "" {
+		vip = 1
+	}
 	payload, err := httpx.MarshalNoEscape(map[string]any{
-		"relate": 1, "userid": "0", "vip": 0, "appid": 1000, "token": "",
+		"relate": 1, "userid": userID, "vip": vip, "appid": 1000, "token": token,
 		"behavior": "download", "area_code": "1", "clientver": "8990",
 		"resource": []map[string]any{{"id": 0, "type": "audio", "hash": id}},
 	})
@@ -213,10 +293,21 @@ func (a *Adapter) mediaURL(ctx context.Context, id string, br int) (catalog.Resu
 		best = bitrate
 		media = &catalog.Media{URL: link, Size: t.FileSize, BR: bitrate}
 	}
+	if media.BR < 0 {
+		// trackercdn 匿名只回 {"status":2}：需要登录态或该曲目版权受限。
+		return catalog.Result{Raw: raw}, catalog.NewError(catalog.CodeUnsupported, catalog.Kugou,
+			"酷狗没有返回播放地址：需要登录酷狗，或该曲目版权受限")
+	}
 	return catalog.Result{Raw: raw, Media: media}, nil
 }
 
 func (a *Adapter) lyric(ctx context.Context, id string) (catalog.Result, error) {
+	if a.kg != nil && a.kg.Enabled() {
+		if text, ok, err := a.kg.Lyric(ctx, id); err == nil && ok {
+			return catalog.Result{Lyrics: &catalog.Lyrics{Lyric: text}}, nil
+		}
+	}
+
 	raw, err := a.get(ctx, "http://krcs.kugou.com/search", url.Values{
 		"keyword": {"%20-%20"}, "ver": {"1"}, "hash": {id}, "client": {"mobi"}, "man": {"yes"},
 	})

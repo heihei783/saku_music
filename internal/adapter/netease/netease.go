@@ -7,6 +7,7 @@ import (
 	"crypto/md5"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -31,10 +32,11 @@ type Adapter struct {
 	client   *http.Client
 	deviceID string
 	headers  map[string]string
+	sidecar  string // api-enhanced 基址；非空时播放地址优先走它（签名/设备指纹更稳）
 }
 
-// New 构造适配器。client 为 nil 时使用默认客户端。
-func New(client *http.Client) *Adapter {
+// New 构造适配器。client 为 nil 时使用默认客户端；sidecar 为空表示纯 eapi 模式。
+func New(client *http.Client, sidecar string) *Adapter {
 	if client == nil {
 		client = httpx.NewClient(0)
 	}
@@ -42,6 +44,7 @@ func New(client *http.Client) *Adapter {
 	return &Adapter{
 		client:   client,
 		deviceID: deviceID,
+		sidecar:  strings.TrimRight(strings.TrimSpace(sidecar), "/"),
 		headers: map[string]string{
 			"Referer": "music.163.com",
 			"Cookie": "osver=android; appver=8.7.01; os=android; deviceId=" + deviceID +
@@ -75,7 +78,7 @@ func (a *Adapter) Capabilities() catalog.Capabilities {
 //	params = HEX(AES-128-ECB(msg, key))
 //
 // 签名用 /api/... 路径，实际请求 /eapi/...。
-func (a *Adapter) call(ctx context.Context, path string, body any) ([]byte, error) {
+func (a *Adapter) call(ctx context.Context, path string, body any, cookie string) ([]byte, error) {
 	payload, err := httpx.MarshalNoEscape(body)
 	if err != nil {
 		return nil, err
@@ -91,6 +94,10 @@ func (a *Adapter) call(ctx context.Context, path string, body any) ([]byte, erro
 		headers[k] = v
 	}
 	headers["Cookie"] += "; requestId=" + fmt.Sprintf("%d_%04d", time.Now().UnixMilli(), time.Now().Nanosecond()%10000)
+	if strings.TrimSpace(cookie) != "" {
+		// 会话里的 MUSIC_U 决定能不能拿到播放地址/会员内容。
+		headers["Cookie"] += "; " + strings.TrimSpace(cookie)
+	}
 
 	raw, err := httpx.Do(ctx, a.client, httpx.Request{
 		Method:  http.MethodPost,
@@ -142,7 +149,7 @@ func (a *Adapter) Search(ctx context.Context, keyword string, opt catalog.Option
 	body := map[string]any{
 		"s": keyword, "type": "1", "limit": opt.Limit, "total": "true", "offset": offset,
 	}
-	raw, err := a.call(ctx, "/api/cloudsearch/pc", body)
+	raw, err := a.call(ctx, "/api/cloudsearch/pc", body, opt.Cookie)
 	if err != nil {
 		return catalog.Result{Raw: raw}, err
 	}
@@ -163,58 +170,58 @@ func (a *Adapter) Search(ctx context.Context, keyword string, opt catalog.Option
 func (a *Adapter) Fetch(ctx context.Context, kind catalog.Kind, id string, opt catalog.Options) (catalog.Result, error) {
 	switch kind {
 	case catalog.KindSong:
-		return a.song(ctx, id)
+		return a.song(ctx, id, opt.Cookie)
 	case catalog.KindAlbum:
-		return a.album(ctx, id)
+		return a.album(ctx, id, opt.Cookie)
 	case catalog.KindArtist:
-		return a.artist(ctx, id, opt.Limit)
+		return a.artist(ctx, id, opt.Limit, opt.Cookie)
 	case catalog.KindPlaylist:
-		return a.playlist(ctx, id)
+		return a.playlist(ctx, id, opt.Cookie)
 	case catalog.KindURL:
-		return a.mediaURL(ctx, id, opt.BR)
+		return a.mediaURL(ctx, id, opt)
 	case catalog.KindLyric:
-		return a.lyric(ctx, id)
+		return a.lyric(ctx, id, opt.Cookie)
 	case catalog.KindPic:
-		return a.pic(ctx, id, opt.Size)
+		return a.pic(ctx, id, opt.Size, opt.Cookie)
 	default:
 		return catalog.Result{}, catalog.Unsupported(catalog.Netease, kind)
 	}
 }
 
-func (a *Adapter) song(ctx context.Context, id string) (catalog.Result, error) {
-	raw, err := a.call(ctx, "/api/v3/song/detail", map[string]any{"c": `[{"id":` + id + `,"v":0}]`})
+func (a *Adapter) song(ctx context.Context, id, cookie string) (catalog.Result, error) {
+	raw, err := a.call(ctx, "/api/v3/song/detail", map[string]any{"c": `[{"id":` + id + `,"v":0}]`}, cookie)
 	if err != nil {
 		return catalog.Result{Raw: raw}, err
 	}
 	return decodeSongs(raw, "songs")
 }
 
-func (a *Adapter) album(ctx context.Context, id string) (catalog.Result, error) {
+func (a *Adapter) album(ctx context.Context, id, cookie string) (catalog.Result, error) {
 	raw, err := a.call(ctx, "/api/v1/album/"+id, map[string]any{
 		"total": "true", "offset": "0", "id": id, "limit": "1000",
 		"ext": "true", "private_cloud": "true",
-	})
+	}, cookie)
 	if err != nil {
 		return catalog.Result{Raw: raw}, err
 	}
 	return decodeSongs(raw, "songs")
 }
 
-func (a *Adapter) artist(ctx context.Context, id string, limit int) (catalog.Result, error) {
+func (a *Adapter) artist(ctx context.Context, id string, limit int, cookie string) (catalog.Result, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	raw, err := a.call(ctx, "/api/v1/artist/"+id, map[string]any{
 		"ext": "true", "private_cloud": "true", "top": limit, "id": id,
-	})
+	}, cookie)
 	if err != nil {
 		return catalog.Result{Raw: raw}, err
 	}
 	return decodeSongs(raw, "hotSongs")
 }
 
-func (a *Adapter) playlist(ctx context.Context, id string) (catalog.Result, error) {
-	raw, err := a.call(ctx, "/api/v6/playlist/detail", map[string]any{"s": "0", "id": id, "n": "1000", "t": "0"})
+func (a *Adapter) playlist(ctx context.Context, id, cookie string) (catalog.Result, error) {
+	raw, err := a.call(ctx, "/api/v6/playlist/detail", map[string]any{"s": "0", "id": id, "n": "1000", "t": "0"}, cookie)
 	if err != nil {
 		return catalog.Result{Raw: raw}, err
 	}
@@ -229,13 +236,27 @@ func (a *Adapter) playlist(ctx context.Context, id string) (catalog.Result, erro
 	return catalog.Result{Raw: raw, Items: itemsFrom(resp.Playlist.Tracks)}, nil
 }
 
-func (a *Adapter) mediaURL(ctx context.Context, id string, br int) (catalog.Result, error) {
+func (a *Adapter) mediaURL(ctx context.Context, id string, opt catalog.Options) (catalog.Result, error) {
+	br := opt.BR
 	if br <= 0 {
 		br = 320
 	}
+	cookie := opt.Cookie
+	// 优先用 sidecar 的 /song/url/v1：它带着登录 cookie 与 eapi 签名，
+	// 比匿名 eapi 更不容易被风控，也支持会员音质。
+	if a.sidecar != "" {
+		result, tierErr, ok := a.sidecarMediaURL(ctx, id, br, opt)
+		if ok {
+			return result, nil
+		}
+		if tierErr != nil {
+			return result, tierErr
+		}
+	}
+
 	raw, err := a.call(ctx, "/api/song/enhance/player/url", map[string]any{
 		"ids": []string{id}, "br": br * 1000,
-	})
+	}, cookie)
 	if err != nil {
 		return catalog.Result{Raw: raw}, err
 	}
@@ -266,10 +287,198 @@ func (a *Adapter) mediaURL(ctx context.Context, id string, br int) (catalog.Resu
 	return catalog.Result{Raw: raw, Media: media}, nil
 }
 
-func (a *Adapter) lyric(ctx context.Context, id string) (catalog.Result, error) {
+// sidecarMediaURL 通过 api-enhanced 的 /song/url/v1 取播放地址。
+//
+// 三个必须处理的情况：
+//  1. 会员曲目在低档位只给 30 秒试听（freeTrialInfo 非空）→ 逐档升，还不行就明确报错；
+//  2. 匿名/低权限账号拿不到 exhigh → 兜底降到 standard，保证普通歌能播；
+//  3. 首次请求可能只是"旧 cookie 换到了新 MUSIC_A"，响应里带 Set-Cookie →
+//     用轮换后的 cookie 立刻重试一轮，避免第一次播放被判定成试听。
+func (a *Adapter) sidecarMediaURL(ctx context.Context, id string, br int, opt catalog.Options) (catalog.Result, *catalog.Error, bool) {
+	// 档位是串行尝试的，必须给整条链路一个总预算，否则 4 档 × 15s 能把一次播放
+	// 拖到一分钟以上，前端早超时了。
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+
+	levels := playbackLevels(br)
+
+	// 捕获上游轮换的 cookie，既回报给 handler，也用于本轮重试。
+	rotated := ""
+	var rotate func(values []string)
+	if opt.OnCookie != nil {
+		rotate = opt.OnCookie
+	}
+	try := func(cookie string) (*catalog.Media, *catalog.Media, []byte) {
+		var trial *catalog.Media
+		var lastRaw []byte
+		for _, level := range levels {
+			raw, header, err := a.sidecarURL(ctx, id, level, cookie)
+			if len(raw) > 0 {
+				lastRaw = raw
+			}
+			if header != nil {
+				if values := header.Values("Set-Cookie"); len(values) > 0 {
+					if merged := cookiesFrom(rotate, values); merged != "" {
+						rotated = merged
+					}
+				}
+			}
+			if err != nil && len(raw) == 0 {
+				continue
+			}
+			var resp struct {
+				Data []struct {
+					URL           string          `json:"url"`
+					Size          int64           `json:"size"`
+					BR            float64         `json:"br"`
+					FreeTrialInfo json.RawMessage `json:"freeTrialInfo"`
+				} `json:"data"`
+			}
+			if err := httpx.JSON(raw, &resp); err != nil || len(resp.Data) == 0 {
+				continue
+			}
+			item := resp.Data[0]
+			if item.URL == "" {
+				continue
+			}
+			media := &catalog.Media{URL: item.URL, Size: item.Size, BR: levelBR(item.BR, br)}
+			if isTrialOnly(item.FreeTrialInfo) {
+				trial = media
+				continue
+			}
+			return media, trial, raw
+		}
+		return nil, trial, lastRaw
+	}
+
+	media, trial, raw := try(opt.Cookie)
+	if media != nil {
+		return catalog.Result{Raw: raw, Media: media}, nil, true
+	}
+
+	// 用轮换出来的 cookie 立刻重试一次（首次播放 30 秒的主因）。
+	if trial != nil && rotated != "" {
+		merged := mergeCookieString(opt.Cookie, rotated)
+		if retried, retryTrial, retryRaw := try(merged); retried != nil {
+			return catalog.Result{Raw: retryRaw, Media: retried}, nil, true
+		} else if retryTrial != nil {
+			trial, raw = retryTrial, retryRaw
+		}
+	}
+
+	if trial != nil {
+		return catalog.Result{Raw: raw},
+			catalog.NewError(catalog.CodeUnsupported, catalog.Netease,
+				"只拿到 30 秒试听：当前账号没有该曲目的播放权限（需要会员，或版权受限）"),
+			false
+	}
+	return catalog.Result{Raw: raw}, nil, false
+}
+
+// playbackLevels 从最优到兜底排列要尝试的音质档位。
+//
+// 末尾的 "" 表示"不传 level"：api-enhanced 在不带 level 时走默认档，
+// 匿名/低权限账号往往只有这一档能拿到完整地址（显式传 exhigh 反而被判成试听）。
+func playbackLevels(br int) []string {
+	switch {
+	case br >= 999:
+		return []string{"lossless", "hires", "exhigh", "standard", ""}
+	case br >= 320:
+		return []string{"exhigh", "lossless", "standard", ""}
+	case br >= 192:
+		return []string{"higher", "exhigh", "standard", ""}
+	default:
+		return []string{"standard", "higher", ""}
+	}
+}
+
+// cookiesFrom 把 Set-Cookie 头转交给回调并返回合并结果。
+func cookiesFrom(fn func([]string), values []string) string {
+	if fn != nil {
+		fn(values)
+	}
+	parts := make([]string, 0, len(values))
+	for _, line := range values {
+		pair, _, _ := strings.Cut(line, ";")
+		if pair = strings.TrimSpace(pair); pair != "" {
+			parts = append(parts, pair)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+// mergeCookieString 合并两段 cookie 串（后者同名覆盖）。
+func mergeCookieString(base, extra string) string {
+	pairs := map[string]string{}
+	order := make([]string, 0, 8)
+	add := func(raw string) {
+		for _, part := range strings.Split(raw, ";") {
+			key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
+			key = strings.TrimSpace(key)
+			if !ok || key == "" {
+				continue
+			}
+			if _, seen := pairs[key]; !seen {
+				order = append(order, key)
+			}
+			pairs[key] = strings.TrimSpace(value)
+		}
+	}
+	add(base)
+	add(extra)
+	parts := make([]string, 0, len(order))
+	for _, key := range order {
+		parts = append(parts, key+"="+pairs[key])
+	}
+	return strings.Join(parts, "; ")
+}
+
+// sidecarURL 调一次 /song/url/v1。
+func (a *Adapter) sidecarURL(ctx context.Context, id, level, cookie string) ([]byte, http.Header, error) {
+	headers := map[string]string{}
+	if strings.TrimSpace(cookie) != "" {
+		headers["Cookie"] = strings.TrimSpace(cookie)
+	}
+	query := url.Values{"id": {id}}
+	if level != "" {
+		query.Set("level", level)
+	}
+	req := httpx.Request{
+		Method:  http.MethodGet,
+		URL:     a.sidecar + "/song/url/v1",
+		Query:   query,
+		Headers: headers,
+	}
+	raw, header, err := httpx.DoHeaders(ctx, a.client, req)
+	// 上游 CDN 偶发超时（sidecar 透传 502）：GET 幂等，重试一次。
+	if err != nil && len(raw) == 0 {
+		select {
+		case <-ctx.Done():
+			return raw, header, err
+		case <-time.After(150 * time.Millisecond):
+			return httpx.DoHeaders(ctx, a.client, req)
+		}
+	}
+	return raw, header, err
+}
+
+// isTrialOnly 判断 freeTrialInfo 是否表示"只有试听片段"。
+func isTrialOnly(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed != "" && trimmed != "null" && trimmed != "{}"
+}
+
+func levelBR(observed float64, requested int) int {
+	if observed > 0 {
+		return int(observed / 1000)
+	}
+	return requested
+}
+
+func (a *Adapter) lyric(ctx context.Context, id, cookie string) (catalog.Result, error) {
 	raw, err := a.call(ctx, "/api/song/lyric", map[string]any{
 		"id": id, "os": "linux", "lv": -1, "kv": -1, "tv": -1,
-	})
+	}, cookie)
 	if err != nil {
 		return catalog.Result{Raw: raw}, err
 	}
@@ -287,12 +496,12 @@ func (a *Adapter) lyric(ctx context.Context, id string) (catalog.Result, error) 
 	return catalog.Result{Raw: raw, Lyrics: &catalog.Lyrics{Lyric: resp.LRC.Lyric, TLyric: resp.TLRC.Lyric}}, nil
 }
 
-func (a *Adapter) pic(ctx context.Context, id string, size int) (catalog.Result, error) {
+func (a *Adapter) pic(ctx context.Context, id string, size int, cookie string) (catalog.Result, error) {
 	if size <= 0 {
 		size = 400
 	}
 	pic := ""
-	if detail, err := a.song(ctx, id); err == nil && len(detail.Items) > 0 {
+	if detail, err := a.song(ctx, id, cookie); err == nil && len(detail.Items) > 0 {
 		pic = detail.Items[0].Pic
 		if i := strings.IndexByte(pic, '?'); i > 0 {
 			pic = pic[:i]

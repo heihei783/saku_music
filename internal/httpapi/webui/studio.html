@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="zh-CN" data-skin="frost">
+<html lang="zh-CN" data-skin="glass" data-theme="light">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="color-scheme" content="light" />
 <meta name="theme-color" content="#e9f2fb" />
 <title>saku studio · 全部收藏</title>
-<link rel="stylesheet" href="studio/app.css" />
+<link rel="stylesheet" href="studio/app.css?v=6" />
 </head>
 <body>
 <!-- 画布：流动极光 + 颗粒。纯装饰层，不接任何事件。 -->
@@ -44,10 +44,7 @@
 
     <div class="rail-body scroller" id="rail-body"><!-- 由 app.js 渲染 --></div>
 
-    <div class="rail-foot">
-      <i class="pdot warn" id="health-dot"></i>
-      <span id="health-text">连接中…</span>
-    </div>
+    <div class="rail-foot" id="rail-foot" role="button" tabindex="0" title="账号与会员"></div>
   </aside>
 
   <!-- ============================================================ 主舞台 -->
@@ -78,16 +75,21 @@
       </label>
 
       <div class="actions">
-        <button class="icon-btn sens-btn" id="sens-btn" type="button" data-level="0"
-                aria-label="调节敏感主题" title="敏感主题（色温与敏感封面遮罩强度）">
-          <span class="meter" aria-hidden="true"><b></b><b></b><b></b></span>
-          <span class="txt">敏感</span>
-          <span class="lv" id="sens-lv"></span>
+        <button class="icon-btn theme-btn" id="theme-btn" type="button" aria-label="切换深浅色" title="切换深浅色">
+          <span class="theme-icon" id="theme-icon" aria-hidden="true"></span>
+          <span class="txt" id="theme-label">深色</span>
         </button>
 
-        <button class="icon-btn skin-btn" id="skin-btn" type="button" aria-label="换装皮肤" title="换装皮肤">
-          <span class="swatch" aria-hidden="true"></span>
-          <span class="txt">皮肤</span>
+        <button class="icon-btn skin-btn" id="skin-btn" type="button" aria-label="切换风格" title="切换风格">
+          <span class="swatch" id="skin-swatch" aria-hidden="true"></span>
+          <span class="txt" id="skin-label">风格</span>
+        </button>
+
+        <button class="icon-btn" id="settings-btn" type="button" aria-label="设置" title="设置">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
         </button>
 
         <button class="avatar-btn" id="avatar" type="button" aria-label="账号与登录">NE</button>
@@ -106,8 +108,9 @@
       <div class="np-text">
         <div class="np-title" id="np-title">还没在播放</div>
         <div class="np-sub" id="np-sub">从收藏里挑一首</div>
+        <div class="np-lyric" id="np-lyric" title="点击打开歌词视图"></div>
       </div>
-      <button class="mini-btn" id="np-like" type="button" aria-label="收藏" title="收藏（接口待归一化）">
+      <button class="mini-btn" id="np-like" type="button" aria-label="收藏" title="收藏 / 取消收藏">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 20s-7-4.6-7-9.3A3.8 3.8 0 0 1 12 8a3.8 3.8 0 0 1 7 2.7C19 15.4 12 20 12 20z" />
         </svg>
@@ -117,23 +120,26 @@
     <div class="transport">
       <div class="transport-row">
         <button class="tbtn" id="prev" type="button" aria-label="上一首">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M18 6v12L9 12z" fill="currentColor" stroke="none" /><path d="M6 6v12" />
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="19 20 9 12 19 4 19 20" fill="currentColor" stroke="none" />
+            <line x1="5" y1="19" x2="5" y2="5" />
           </svg>
         </button>
         <button class="tbtn play" id="play" type="button" aria-label="播放或暂停">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
-            <path d="M8 5.5l11 6.5-11 6.5z" fill="currentColor" stroke="none" />
+          <svg viewBox="0 0 24 24" fill="currentColor" stroke="none">
+            <polygon points="7 4 20 12 7 20 7 4" />
           </svg>
         </button>
         <button class="tbtn" id="next" type="button" aria-label="下一首">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M6 6v12l9-6z" fill="currentColor" stroke="none" /><path d="M18 6v12" />
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="5 4 15 12 5 20 5 4" fill="currentColor" stroke="none" />
+            <line x1="19" y1="5" x2="19" y2="19" />
           </svg>
         </button>
-        <button class="tbtn" id="mode" type="button" aria-label="播放模式" title="循环模式（示例）">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 9V7a3 3 0 0 1 3-3h10l-2.5-2.5M20 15v2a3 3 0 0 1-3 3H7l2.5 2.5" />
+        <button class="tbtn" id="mode" type="button" aria-label="播放模式" title="播放模式">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m17 2 4 4-4 4" /><path d="M3 11v-1a4 4 0 0 1 4-4h14" />
+            <path d="m7 22-4-4 4-4" /><path d="M21 13v1a4 4 0 0 1-4 4H3" />
           </svg>
         </button>
       </div>
@@ -148,16 +154,32 @@
     </div>
 
     <div class="player-side">
+      <div class="br-wrap" id="br-wrap">
+        <button class="br-pill" id="br-btn" type="button" aria-label="音质" title="选择音质">320k</button>
+        <div class="br-menu glass" id="br-menu" role="menu" aria-label="音质选择">
+          <button type="button" class="br-opt" data-br="128"><span>标准</span><small>128k</small></button>
+          <button type="button" class="br-opt" data-br="320"><span>极高</span><small>320k</small></button>
+          <button type="button" class="br-opt" data-br="999"><span>无损</span><small>FLAC</small></button>
+        </div>
+      </div>
       <div class="vol">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
-             style="width:15px;height:15px;flex:none;color:var(--ink-3)" aria-hidden="true">
-          <path d="M4 9.5h3L12 5v14l-5-4.5H4z" /><path d="M16 9a4.5 4.5 0 0 1 0 6" />
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"
+             style="width:16px;height:16px;flex:none;color:var(--ink-3)" aria-hidden="true">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
         </svg>
         <input id="vol" type="range" min="0" max="100" value="70" aria-label="音量" />
       </div>
-      <button class="mini-btn" id="queue-btn" type="button" aria-label="播放队列">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M4 7h10M4 12h10M4 17h6" /><circle cx="17" cy="16" r="3" /><path d="M20 16V8l2 1" />
+      <button class="mini-btn" id="lyric-btn" type="button" aria-label="歌词" aria-pressed="false" title="歌词（L）">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
+        </svg>
+      </button>
+      <button class="mini-btn" id="queue-btn" type="button" aria-label="播放队列" title="播放队列">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15V6" /><path d="M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z" />
+          <path d="M12 12H3" /><path d="M16 6H3" /><path d="M12 18H3" />
         </svg>
       </button>
     </div>
@@ -172,7 +194,7 @@
 <!-- 换装皮肤 -->
 <aside class="drawer glass" id="drawer-skin" aria-label="换装皮肤">
   <div class="drawer-head">
-    <h3>皮肤</h3>
+    <h3>风格</h3>
     <button class="icon-btn close" type="button" data-close aria-label="关闭">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
         <path d="M6 6l12 12M18 6L6 18" />
@@ -181,33 +203,19 @@
   </div>
   <div class="skin-grid" id="skin-grid"><!-- 由 app.js 渲染 --></div>
 </aside>
-
-<!-- 敏感主题 -->
-<aside class="drawer glass" id="drawer-sens" aria-label="敏感主题">
+<!-- 播放队列 -->
+<aside class="drawer glass" id="drawer-queue" aria-label="播放队列">
   <div class="drawer-head">
-    <h3>敏感</h3>
+    <h3>播放队列</h3>
+    <span class="q-count" id="q-count"></span>
+    <button class="btn btn-sm btn-ghost" id="q-clear" type="button">清空</button>
     <button class="icon-btn close" type="button" data-close aria-label="关闭">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
         <path d="M6 6l12 12M18 6L6 18" />
       </svg>
     </button>
   </div>
-
-  <div class="sens-panel">
-    <div class="row">
-      <span>强度</span>
-      <span class="sens-readout" id="sens-readout">0%</span>
-    </div>
-    <input class="sens-slider" id="sens-slider" type="range" min="0" max="100" value="0"
-           aria-label="敏感主题强度" />
-    <div class="sens-presets">
-      <button class="preset is-active" type="button" data-value="0">关</button>
-      <button class="preset" type="button" data-value="0.35">轻</button>
-      <button class="preset" type="button" data-value="0.7">中</button>
-      <button class="preset" type="button" data-value="1">浓</button>
-    </div>
-  </div>
-
+  <div class="q-body scroller" id="queue-list"><!-- 由 app.js 渲染 --></div>
 </aside>
 
 <!-- 登录 -->
@@ -226,6 +234,36 @@
     <p class="login-hint" id="login-hint"></p>
   </div>
 </div>
+
+<!-- 账号与会员中心 -->
+<div class="layer" id="layer-account" role="dialog" aria-modal="true" aria-labelledby="account-title">
+  <div class="modal glass">
+    <div class="modal-head">
+      <h3 id="account-title">账号与会员</h3>
+      <button class="icon-btn close" type="button" data-close aria-label="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+          <path d="M6 6l12 12M18 6L6 18" />
+        </svg>
+      </button>
+    </div>
+    <div class="account-list" id="account-list"></div>
+  </div>
+</div>
+
+<!-- 设置 -->
+<div class="layer" id="layer-settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+  <div class="modal glass">
+    <div class="modal-head">
+      <h3 id="settings-title">设置</h3>
+      <button class="icon-btn close" type="button" data-close aria-label="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+          <path d="M6 6l12 12M18 6L6 18" />
+        </svg>
+      </button>
+    </div>
+    <div class="settings-body" id="settings-body"></div>
+  </div>
+</div>
 </div>
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
@@ -236,9 +274,9 @@
   </div>
 </noscript>
 
-<script src="studio/api.js"></script>
-<script src="studio/theme.js"></script>
-<script src="studio/auth.js"></script>
-<script src="studio/app.js"></script>
+<script src="studio/api.js?v=6"></script>
+<script src="studio/theme.js?v=6"></script>
+<script src="studio/auth.js?v=6"></script>
+<script src="studio/app.js?v=6"></script>
 </body>
 </html>

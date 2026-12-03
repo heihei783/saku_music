@@ -7,7 +7,7 @@ GET /meting?server=<平台>&type=<类型>&id=<参数>
 GET /api.php?…        # 同义别名，方便直接替换现有 Meting 部署
 ```
 
-支持平台：`netease`（网易云）、`tencent`（QQ 音乐）、`kugou`（酷狗）、`kuwo`（酷我）。
+支持平台：`netease`（网易云）、`tencent`（QQ 音乐）、`kugou`（酷狗）。
 
 ## 1. 接口契约
 
@@ -15,7 +15,7 @@ GET /api.php?…        # 同义别名，方便直接替换现有 Meting 部署
 
 | 参数 | 说明 |
 | --- | --- |
-| `server` | `netease` / `tencent` / `kugou` / `kuwo`，默认 `netease` |
+| `server` | `netease` / `tencent` / `kugou`，默认 `netease` |
 | `type` | `search` / `song` / `album` / `artist` / `playlist` / `url` / `lyric` / `pic`，默认 `song` |
 | `id` | 搜索时是关键词，其余是该平台的曲目/专辑/歌单 id |
 | `limit` / `page` | 搜索分页（也用于 artist 的曲目条数） |
@@ -54,7 +54,6 @@ GET /api.php?…        # 同义别名，方便直接替换现有 Meting 部署
 | 网易云 | ✅ eapi | ✅ | ✅ | ✅ | ✅ | eapi 签名在 Go 里实现，无需 Node |
 | QQ 音乐 | ✅ | ✅ | ⚠️ 需登录 | ✅ | ✅ | vkey 现在要求 `qqmusic_key` |
 | 酷狗 | ✅ | ✅ | ⚠️ 需登录 | ✅ | ✅ | 签名接口需要登录 token |
-| 酷我 | ✅ | ✅ | ✅ | ✅ | ✅ | 专辑/歌手/歌单接口需要 token，明确返回不支持 |
 
 ### 网易云：eapi
 
@@ -83,16 +82,6 @@ params = HEX(AES-128-ECB(msg, "e82ckenh8dichen8"))
 * 歌词 `krcs.kugou.com/search` → `lyrics.kugou.com/download`
 * 封面 `imgUrl` 里的 `{size}` 占位替换
 
-### 酷我
-
-Meting 的 PHP 版把 `kw_token` 写死在 Cookie 里，而酷我现在的 `www/api/www/*` 需要 `csrf` 头与 token 一致，无登录基本 403。移植时改成了实测可用的入口：
-
-* 搜索 `www.kuwo.cn/search/searchMusicBykeyWord`（返回 `abslist`）
-* 详情/歌词 `m.kuwo.cn/newh5/singles/songinfoandlrc`
-* 播放 `antiserver.kuwo.cn/anti.s`
-* 封面由 `songinfo.pic` / `web_albumpic_short` 改写尺寸段
-* 老接口 `search.kuwo.cn/r.s` 返回 Python repr（单引号），有兼容解析
-
 ## 3. 与 PHP 版的差异
 
 | 项 | PHP | Go |
@@ -114,13 +103,13 @@ Meting 的 PHP 版把 `kw_token` 写死在 Cookie 里，而酷我现在的 `www/
 | HTTP 参数与错误映射 | `internal/httpapi/handlers_meting.go` |
 | 平台清单装配 | `cmd/saku/main.go` |
 
-例如给酷我加"专辑"能力：在 `adapter/kuwo` 实现并按需在 `Capabilities` 打开开关，服务、handler、DTO 都不用动。详见 [architecture.md](architecture.md)。
+例如给酷狗加"专辑"能力：在 `adapter/kugou` 实现并按需在 `Capabilities` 打开开关，服务、handler、DTO 都不用动。详见 [architecture.md](architecture.md)。
 
 ## 5. 现状与限制
 
 * 网易云：本机出口 IP 已被网易云要求人机验证（`-462`），`search/song/url/album/artist/playlist` 会返回 429，`lyric` 不受影响（实测可用）。登录后或换 IP 即恢复。
 * QQ 音乐 / 酷狗：搜索、详情、歌词、封面可用；播放地址现在需要账号（`104009 invalidq` / `err_code 30020`），未登录时按 Meting 的约定返回 `{"url":"","size":0,"br":-1}`。
-* 酷我：专辑/歌手/歌单接口需要 token，返回 `not_supported`，不伪装成空列表。
+* QQ/酷狗的专辑、歌手、歌单在登录态不足时返回 `not_supported`，不伪装成空列表。
 * 播放与封面在控制台里分别走 `/api/v1/audio`、`/api/v1/image` 代理（补 Referer、支持 Range、避免混合内容）。
 
 ## 6. 自测
@@ -128,9 +117,9 @@ Meting 的 PHP 版把 `kw_token` 写死在 Cookie 里，而酷我现在的 `www/
 ```bash
 curl "http://127.0.0.1:8080/meting?server=tencent&type=search&id=Hello"
 curl "http://127.0.0.1:8080/meting?server=kugou&type=song&id=<hash>"
-curl "http://127.0.0.1:8080/meting?server=kuwo&type=url&id=6686351"
+curl "http://127.0.0.1:8080/meting?server=kugou&type=url&id=9218d81686c6ac681bc7ca621958ad6d"
 curl "http://127.0.0.1:8080/meting?server=netease&type=lyric&id=347230"
 curl "http://127.0.0.1:8080/meting?server=netease&type=search&id=Hello&format=false"
 ```
 
-单测覆盖：eapi 加密确定性、四种平台的字段归一化、酷我旧响应解析、路由分发、`format=false`、风控 429、参数校验。
+单测覆盖：eapi 加密确定性、三家平台的字段归一化、路由分发、`format=false`、风控 429、参数校验。

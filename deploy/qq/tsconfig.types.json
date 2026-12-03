@@ -1,0 +1,11 @@
+{
+  "//": "Declarations for the `./serverless` subpath only. The whole of src can emit declarations too (`npm run build` checks that with --declaration), but only the serverless graph is published; the root entry's types are pinned by hand in `types/root.d.ts` and compared with the source in `tests/types/root-contract.test.ts`.",
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "rootDir": "."
+  },
+  "include": ["src/serverless/**/*"],
+  "exclude": ["node_modules", "tests"]
+}

@@ -15,19 +15,24 @@ import (
 
 	"github.com/heihei783/saku_music/internal/catalog"
 	"github.com/heihei783/saku_music/internal/httpx"
+	"github.com/heihei783/saku_music/internal/qqapi"
 )
 
 var _ catalog.Adapter = (*Adapter)(nil)
 
 // Adapter 是 QQ 音乐平台实现。
-type Adapter struct{ client *http.Client }
+type Adapter struct {
+	client *http.Client
+	// qq 是 QQ 音乐 sidecar 客户端；非 nil 且可用时播放地址优先走它（带登录态）。
+	qq *qqapi.Client
+}
 
 // New 构造适配器。
-func New(client *http.Client) *Adapter {
+func New(client *http.Client, qq *qqapi.Client) *Adapter {
 	if client == nil {
 		client = httpx.NewClient(0)
 	}
-	return &Adapter{client: client}
+	return &Adapter{client: client, qq: qq}
 }
 
 // Platform 实现 catalog.Adapter。
@@ -52,9 +57,47 @@ func (a *Adapter) headers() map[string]string {
 }
 
 func (a *Adapter) get(ctx context.Context, target string, query url.Values) ([]byte, error) {
+	return a.getWithCookie(ctx, target, query, "")
+}
+
+// getWithCookie 带调用方登录态发请求（腾讯的 vkey/用户接口认 cookie）。
+func (a *Adapter) getWithCookie(ctx context.Context, target string, query url.Values, cookie string) ([]byte, error) {
+	headers := a.headers()
+	if strings.TrimSpace(cookie) != "" {
+		headers["Cookie"] = cookie
+	}
 	return httpx.Do(ctx, a.client, httpx.Request{
-		Method: http.MethodGet, URL: target, Query: query, Headers: a.headers(),
+		Method: http.MethodGet, URL: target, Query: query, Headers: headers,
 	})
+}
+
+// cookieUIN 从 cookie 里取 QQ 号（ptlogin 形如 uin=o12345）。
+func cookieUIN(cookie string) string {
+	for _, name := range []string{"uin", "qqmusic_uin", "wxuin"} {
+		if value := cookieValue(cookie, name); value != "" {
+			return normalizeUIN(value)
+		}
+	}
+	return ""
+}
+
+// cookieValue 读单个 cookie 值。
+func cookieValue(cookie, name string) string {
+	for _, part := range strings.Split(cookie, ";") {
+		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if ok && strings.TrimSpace(key) == name {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+// normalizeUIN 去掉 ptlogin 的 o 前缀与前导零。
+func normalizeUIN(uin string) string {
+	uin = strings.TrimSpace(uin)
+	uin = strings.TrimPrefix(strings.TrimPrefix(uin, "o"), "O")
+	uin = strings.TrimLeft(uin, "0")
+	return uin
 }
 
 func (a *Adapter) fail(err error, action string) error {
@@ -65,6 +108,12 @@ func (a *Adapter) fail(err error, action string) error {
 
 // Search 实现 catalog.Adapter。
 func (a *Adapter) Search(ctx context.Context, keyword string, opt catalog.Options) (catalog.Result, error) {
+	// sidecar 的 /search 是官方接口，字段比网页版全（含 media_mid / pay），优先用它。
+	if a.qq != nil && a.qq.Enabled() {
+		if items, _, err := a.qq.Search(ctx, keyword, opt.Page, opt.Limit, opt.Cookie); err == nil && len(items) > 0 {
+			return catalog.Result{Items: items}, nil
+		}
+	}
 	raw, err := a.get(ctx, "https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp", url.Values{
 		"format": {"json"}, "p": {fmt.Sprint(opt.Page)}, "n": {fmt.Sprint(opt.Limit)}, "w": {keyword},
 	})
@@ -98,7 +147,7 @@ func (a *Adapter) Fetch(ctx context.Context, kind catalog.Kind, id string, opt c
 	case catalog.KindPlaylist:
 		return a.playlist(ctx, id)
 	case catalog.KindURL:
-		return a.mediaURL(ctx, id, opt.BR)
+		return a.mediaURL(ctx, id, opt)
 	case catalog.KindLyric:
 		return a.lyric(ctx, id)
 	case catalog.KindPic:
@@ -109,6 +158,11 @@ func (a *Adapter) Fetch(ctx context.Context, kind catalog.Kind, id string, opt c
 }
 
 func (a *Adapter) song(ctx context.Context, id string) (catalog.Result, error) {
+	if a.qq != nil && a.qq.Enabled() {
+		if item, ok, err := a.qq.SongDetail(ctx, id, ""); err == nil && ok {
+			return catalog.Result{Items: []catalog.Item{item}}, nil
+		}
+	}
 	raw, err := a.get(ctx, "https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg", url.Values{
 		"songmid": {id}, "platform": {"yqq"}, "format": {"json"},
 	})
@@ -125,6 +179,11 @@ func (a *Adapter) song(ctx context.Context, id string) (catalog.Result, error) {
 }
 
 func (a *Adapter) album(ctx context.Context, id string) (catalog.Result, error) {
+	if a.qq != nil && a.qq.Enabled() {
+		if items, _, err := a.qq.AlbumSongs(ctx, id); err == nil && len(items) > 0 {
+			return catalog.Result{Items: items}, nil
+		}
+	}
 	raw, err := a.get(ctx, "https://c.y.qq.com/v8/fcg-bin/fcg_v8_album_detail_cp.fcg", url.Values{
 		"albummid": {id}, "platform": {"mac"}, "format": {"json"}, "newsong": {"1"},
 	})
@@ -176,6 +235,11 @@ func (a *Adapter) artist(ctx context.Context, id string, limit int) (catalog.Res
 }
 
 func (a *Adapter) playlist(ctx context.Context, id string) (catalog.Result, error) {
+	if a.qq != nil && a.qq.Enabled() {
+		if items, _, err := a.qq.PlaylistSongs(ctx, id, ""); err == nil && len(items) > 0 {
+			return catalog.Result{Items: items}, nil
+		}
+	}
 	raw, err := a.get(ctx, "https://c.y.qq.com/v8/fcg-bin/fcg_v8_playlist_cp.fcg", url.Values{
 		"id": {id}, "format": {"json"}, "newsong": {"1"}, "platform": {"jqspaframe.json"},
 	})
@@ -215,9 +279,26 @@ var quality = []struct {
 	{"size_24aac", 24, "C100", "m4a"},
 }
 
-func (a *Adapter) mediaURL(ctx context.Context, id string, br int) (catalog.Result, error) {
+func (a *Adapter) mediaURL(ctx context.Context, id string, opt catalog.Options) (catalog.Result, error) {
+	br := opt.BR
+	// sidecar 的 /getMusicPlay 带着完整登录态，比匿名 vkey 可靠得多（后者必回 invalidq）。
+	if a.qq != nil && a.qq.Enabled() {
+		if link, qerr := a.qq.SongURL(ctx, opt.Cookie, id); qerr == nil && link != "" {
+			return catalog.Result{Media: &catalog.Media{URL: link, BR: br}}, nil
+		}
+	}
+
 	if br <= 0 {
 		br = 320
+	}
+	// 匿名 vkey 会返回 104009 invalidq（purl 为空），所以登录态必须进请求：
+	// uin 去 ptlogin 的 "o" 前缀，loginflag=2 表示"已登录"。
+	uin := cookieUIN(opt.Cookie)
+	loginFlag := 1
+	if uin != "" && uin != "0" {
+		loginFlag = 2
+	} else {
+		uin = "0"
 	}
 	raw, err := a.get(ctx, "https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg", url.Values{
 		"songmid": {id}, "platform": {"yqq"}, "format": {"json"},
@@ -263,16 +344,16 @@ func (a *Adapter) mediaURL(ctx context.Context, id string, br int) (catalog.Resu
 			"method": "CgiGetVkey",
 			"param": map[string]any{
 				"guid": fmt.Sprint(rand.Int63n(10000000000)), "songmid": songmids,
-				"filename": files, "songtype": types, "uin": "0", "loginflag": 1, "platform": "20",
+				"filename": files, "songtype": types, "uin": uin, "loginflag": loginFlag, "platform": "20",
 			},
 		},
 	})
 	if err != nil {
 		return catalog.Result{}, a.fail(err, "构造 vkey 请求失败")
 	}
-	vkeyRaw, err := a.get(ctx, "https://u.y.qq.com/cgi-bin/musicu.fcg", url.Values{
+	vkeyRaw, err := a.getWithCookie(ctx, "https://u.y.qq.com/cgi-bin/musicu.fcg", url.Values{
 		"format": {"json"}, "platform": {"yqq.json"}, "needNewCode": {"0"}, "data": {string(payload)},
-	})
+	}, opt.Cookie)
 	if err != nil {
 		return catalog.Result{Raw: vkeyRaw}, a.fail(err, "获取播放地址失败")
 	}
@@ -291,7 +372,9 @@ func (a *Adapter) mediaURL(ctx context.Context, id string, br int) (catalog.Resu
 		return catalog.Result{Raw: vkeyRaw, Media: empty}, a.fail(err, "解析 vkey 失败")
 	}
 	if len(vkey.Req0.Data.SIP) == 0 {
-		return catalog.Result{Raw: vkeyRaw, Media: empty}, nil
+		// 上游明确拒绝（匿名 invalidq / 版权）；给出可读原因，别让调用方以为是"没这首歌"。
+		return catalog.Result{Raw: vkeyRaw}, catalog.NewError(catalog.CodeUnsupported, catalog.Tencent,
+			"腾讯没有返回播放地址：需要登录或该曲目版权受限")
 	}
 	sizes := map[string]int64{
 		"size_flac": song.File.SizeFLAC, "size_320mp3": song.File.Size320,
@@ -311,10 +394,23 @@ func (a *Adapter) mediaURL(ctx context.Context, id string, br int) (catalog.Resu
 		media = &catalog.Media{URL: vkey.Req0.Data.SIP[0] + info.Purl, Size: sizes[q.field], BR: q.br}
 		break
 	}
+	if media == empty {
+		// purl 全空 = 上游没给播放地址（匿名 invalidq / 无版权 / 需要会员）。
+		return catalog.Result{Raw: vkeyRaw}, catalog.NewError(catalog.CodeUnsupported, catalog.Tencent,
+			"腾讯没有返回播放地址：需要登录 QQ 音乐，或该曲目版权受限")
+	}
 	return catalog.Result{Raw: vkeyRaw, Media: media}, nil
 }
 
 func (a *Adapter) lyric(ctx context.Context, id string) (catalog.Result, error) {
+	if a.qq != nil && a.qq.Enabled() {
+		if text, trans, ok, err := a.qq.Lyric(ctx, id); err == nil && ok {
+			return catalog.Result{Lyrics: &catalog.Lyrics{
+				Lyric:  decodeLyric(text),
+				TLyric: decodeLyric(trans),
+			}}, nil
+		}
+	}
 	raw, err := a.get(ctx, "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg", url.Values{
 		"songmid": {id}, "g_tk": {"5381"}, "format": {"json"}, "nobase64": {"0"},
 	})

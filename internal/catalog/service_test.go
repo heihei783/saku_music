@@ -103,7 +103,7 @@ func TestErrorMapping(t *testing.T) {
 		status int
 	}{
 		{catalog.NewError(catalog.CodeBadRequest, catalog.Netease, "x"), 400},
-		{catalog.Unsupported(catalog.Kuwo, catalog.KindAlbum), 501},
+		{catalog.Unsupported(catalog.Kugou, catalog.KindAlbum), 501},
 		{catalog.NewError(catalog.CodeRisk, catalog.Netease, "x"), 429},
 		{catalog.NewError(catalog.CodeNotFound, catalog.Netease, "x"), 404},
 		{catalog.NewError(catalog.CodeUpstream, catalog.Netease, "x"), 502},

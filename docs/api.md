@@ -45,7 +45,7 @@ await fetch(base + "/api/v1/me/liked", { headers: { "X-Session-Id": sid } });
 {
   "error": {
     "code": "not_supported",
-    "message": "kugou 的个人音乐库尚未接入（当前仅网易云）",
+    "message": "kuwo 的个人音乐库尚未接入（当前支持网易云 / QQ 音乐 / 酷狗）",
     "provider": "kugou",
     "requestId": "ebfed1c43e7c7d21"
   }
@@ -58,8 +58,9 @@ await fetch(base + "/api/v1/me/liked", { headers: { "X-Session-Id": sid } });
 | `unauthorized` | 401 | 未登录、cookie 失效 |
 | `not_found` | 404 | 路径/资源不存在 |
 | `provider_not_found` | 404 | 未知平台 id |
-| `not_supported` | 501 | 平台不支持该能力（如酷我的专辑、其它平台的个人库） |
+| `not_supported` | 501 | 平台不支持该能力（如某平台没有专辑/个人库） |
 | `risk_control` | 429 | 平台风控（网易云 `-462`），`message` 里带验证链接 |
+| `need_verify` | 400 | 平台要求人机/安全验证（网易云短信登录返回 `sca`），应引导用户改用扫码 |
 | `upstream_error` | 502 | 上游报错 |
 | `upstream_unavailable` | 503 | sidecar/上游不可达 |
 | `timeout` | 504 | 上游超时 |
@@ -90,16 +91,6 @@ await fetch(base + "/api/v1/me/liked", { headers: { "X-Session-Id": sid } });
       "capabilities": ["qr_login","password_login","search","raw"],
       "rawRoutes": 459
     },
-    {
-      "id": "kuwo",
-      "name": "酷我音乐",
-      "registered": true,
-      "healthy": true,
-      "types": ["search","song","url","lyric","pic"],
-      "auth": { "qr": false, "cookie": true, "password": false },
-      "loggedIn": false,
-      "capabilities": []
-    }
   ]
 }
 ```
@@ -114,7 +105,7 @@ await fetch(base + "/api/v1/me/liked", { headers: { "X-Session-Id": sid } });
 
 ## 4. 账号
 
-`{provider}` ∈ `netease | tencent | kugou | kuwo`。四家共用同一组路径。
+`{provider}` ∈ `netease | tencent | kugou`。三家共用同一组路径。
 
 ### GET /api/v1/auth/{provider}/capabilities
 
@@ -150,11 +141,9 @@ QQ 音乐（带图片，key 是 ptlogin 的签名串，前端原样回传）：
 { "provider": "kugou", "key": "86a55051c6ace0987e8d9b31813395c21001", "qrUrl": "https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=86a5…", "expiresIn": 300 }
 ```
 
-酷我（无扫码）：
 
 ```json
-{ "error": { "code": "not_supported", "message": "kuwo 不支持扫码登录", "provider": "kuwo" } }
-```
+{ "error": { "code": "not_supported", "message": "```
 
 前端渲染规则：
 
@@ -201,10 +190,10 @@ es.addEventListener("expired", () => es.close());
 
 ### POST /api/v1/auth/{provider}/cookie
 
-酷我只支持这条；其它平台也可用于"粘贴浏览器 cookie"。
+QQ / 酷狗也支持这条，用于"粘贴浏览器 cookie"。
 
 ```http
-POST /api/v1/auth/kuwo/cookie
+POST /api/v1/auth/kugou/cookie
 Content-Type: application/json
 
 { "cookie": "kw_token=…; userid=…" }
@@ -213,13 +202,13 @@ Content-Type: application/json
 成功：
 
 ```json
-{ "provider": "kuwo", "status": "success", "profile": { "platform": "kuwo", "userId": "…", "nickname": "…" } }
+{ "provider": "kugou", "status": "success", "profile": { "platform": "kugou", "userId": "…", "nickname": "…" } }
 ```
 
 失败（假 cookie 的真实响应）：
 
 ```json
-{ "error": { "code": "unauthorized", "message": "cookie 无效：未登录", "provider": "kuwo" } }
+{ "error": { "code": "unauthorized", "message": "cookie 无效：未登录", "provider": "kugou" } }
 ```
 
 ### GET /api/v1/auth/{provider}/status
@@ -238,6 +227,56 @@ Content-Type: application/json
   "loggedIn": true,
   "account": { "provider": "netease", "userId": "123", "nickname": "…", "avatarUrl": "…", "vipType": 1, "vipLabel": "黑胶VIP" },
   "profile": { "platform": "netease", "userId": "123", "nickname": "…", "vip": true, "vipLabel": "黑胶VIP" }
+}
+```
+
+上游抖动时不会把已登录判成未登录：带上 `degraded:true`，并用会话里缓存的账号资料回包。
+
+```json
+{ "provider": "netease", "loggedIn": true, "degraded": true, "account": { "provider": "netease", "nickname": "…" } }
+```
+
+> `capabilities` 反映的是**运行时**可用性：sidecar 没起来时 `sms` 会是 `false`，
+> 前端据此隐藏"手机号"页签，而不是给一个必然 502 的入口。
+
+### POST /api/v1/auth/{provider}/sms/send
+
+发送手机验证码（仅 `auth.sms=true` 的平台，目前是网易云）。
+
+```http
+POST /api/v1/auth/netease/sms/send
+Content-Type: application/json
+
+{ "mobile": "13800001111", "countryCode": "86" }
+```
+
+```json
+{ "provider": "netease", "sent": true, "mobile": "138****1111", "hint": "验证码已发送，5 分钟内有效" }
+```
+
+未实现的平台返回 501，不会假装发送：
+
+```json
+{ "error": { "code": "not_supported", "message": "kugou 暂不支持手机号登录", "provider": "kugou" } }
+```
+
+### POST /api/v1/auth/{provider}/sms/login
+
+```http
+POST /api/v1/auth/netease/sms/login
+Content-Type: application/json
+
+{ "mobile": "13800001111", "code": "123456", "countryCode": "86" }
+```
+
+成功与扫码同构，并写入会话：
+
+```json
+{
+  "provider": "netease",
+  "status": "success",
+  "profile": { "platform": "netease", "userId": "123", "nickname": "…" },
+  "account": { "provider": "netease", "userId": "123", "nickname": "…" }
 }
 ```
 
@@ -260,7 +299,7 @@ Content-Type: application/json
 
 成功写会话并返回 `{ cookie?, account }`；其它平台返回 501。
 
-## 5. 个人音乐库（当前仅网易云）
+## 5. 个人音乐库（网易云 / QQ 音乐 / 酷狗）
 
 三家未接入时返回 `501 not_supported`（不是 404），前端可直接显示"未接入"。
 
@@ -339,7 +378,7 @@ Content-Type: application/json
 
 ```json
 {
-  "provider": "kuwo",
+  "provider": "kugou",
   "query": "Hello",
   "kind": "song",
   "total": 1,
@@ -348,12 +387,11 @@ Content-Type: application/json
   "hasMore": false,
   "tracks": [
     {
-      "provider": "kuwo",
+      "provider": "kugou",
       "id": "6686351",
       "title": "Hello",
       "artists": [{ "id": "", "name": "Adele" }],
-      "album": { "id": "", "name": "25", "coverUrl": "https://img1.kuwo.cn/star/albumcover/300/s4s55/55/3847750561.jpg" },
-      "durationMs": 295000,
+      "album": { "id": "", "name": "25", "coverUrl": "https://img1.      "durationMs": 295000,
       "fee": 0,
       "playable": true
     }
@@ -374,7 +412,7 @@ Content-Type: application/json
 
 | 参数 | 说明 |
 | --- | --- |
-| `server` | `netease` / `tencent` / `kugou` / `kuwo`，默认 netease |
+| `server` | `netease` / `tencent` / `kugou`，默认 netease |
 | `type` | `search` / `song` / `album` / `artist` / `playlist` / `url` / `lyric` / `pic` |
 | `id` | 搜索时是关键词，其余是曲目/专辑/歌单 id |
 | `limit` / `page` | 搜索分页 |
@@ -394,9 +432,8 @@ Content-Type: application/json
     "pic_id": "6686351",
     "url_id": "6686351",
     "lyric_id": "6686351",
-    "source": "kuwo",
-    "pic": "https://img1.kuwo.cn/star/albumcover/300/s4s55/55/3847750561.jpg"
-  }
+    "source": "kugou",
+    "pic": "https://img1.  }
 ]
 ```
 
@@ -407,8 +444,7 @@ Content-Type: application/json
 播放地址：
 
 ```json
-{ "url": "https://kw-bj.kuwo.cn/…/588957081.mp3", "size": 0, "br": 128 }
-```
+{ "url": "https://kw-bj.```
 
 拿不到时按 Meting 约定返回空：
 
@@ -427,17 +463,41 @@ Content-Type: application/json
 封面：
 
 ```json
-{ "url": "https://img1.kuwo.cn/star/albumcover/300/s4s55/55/3847750561.jpg" }
-```
+{ "url": "https://img1.```
 
 > `type=pic` 结果网关侧缓存 10 分钟，列表页逐行取封面不会打爆上游。
 
+**登录态自动带入**：`/meting` 会读取当前会话里该平台的 cookie 并传给曲库层，
+所以登录后 `type=url` 能拿到会员/版权曲目的地址；网易云会优先走 api-enhanced 的
+`/song/url/v1`（带签名与设备指纹），只有它失败时才回退纯 eapi。
+
+**音质档位**：按 `br` 从高到低依次尝试（`lossless → hires → exhigh → higher → standard`），
+高权限账号拿高码率，匿名/低权限账号自动降到 `standard` 保证有地址。
+
+**试听检测**：上游返回 `freeTrialInfo` 说明只有 30 秒片段。网关会先用轮换出来的
+新 cookie 重试一轮；仍然只有试听时返回明确错误，而不是把试听地址当正常结果：
+
+```json
+{ "error": { "code": "not_supported", "message": "只拿到 30 秒试听：当前账号没有该曲目的播放权限（需要会员，或版权受限）", "provider": "netease" } }
+```
+
+**cookie 轮换回写**：`/meting` 与 `/api/v1/search` 会把上游 `Set-Cookie` 合并回会话
+（`MUSIC_A` 这类授权令牌会被网易云定期轮换，丢掉就会"明明有 VIP 也只能试听"）。
+
 ## 8. 静态资源代理
+
+### GET /api/v1/qr?text=…&size=
+
+把任意文本渲染成二维码 PNG（`size` 96–640，默认 260）。酷狗这类平台只给扫码页 URL，
+前端用 `qrImage || "/api/v1/qr?text=" + encodeURIComponent(qrUrl)` 就能在页面里直接扫。
+
+```bash
+curl -o qr.png "http://127.0.0.1:8080/api/v1/qr?text=https%3A%2F%2Fh5.kugou.com%2Fapps%2FloginQRCode%2Fhtml%2Findex.html%3Fqrcode%3Dabc&size=240"
+```
 
 ### GET /api/v1/image?url=…&w=
 
-只放行白名单域名（`music.126.net`、`music.163.com`、`gtimg.cn`、`qpic.cn`、`qqmusic.qq.com`、`kugou.com`、`kuwo.cn`），补 `Referer`，可附带 `w` 让 CDN 缩放。
-
+只放行白名单域名（`music.126.net`、`music.163.com`、`gtimg.cn`、`qpic.cn`、`qqmusic.qq.com`、`kugou.com`、`
 响应头：`Content-Type: image/webp|image/jpeg…`、`Cache-Control: public, max-age=86400, immutable`。
 
 ```js
@@ -452,8 +512,7 @@ const src = "/api/v1/image?url=" + encodeURIComponent(track.album.coverUrl) + "&
 audio.src = "/api/v1/audio?url=" + encodeURIComponent(media.url);
 ```
 
-白名单同上（音频域名含 `music.126.net`、`qqmusic.qq.com`、`kugou.com`、`kuwo.cn`）。
-
+白名单同上（音频域名含 `music.126.net`、`qqmusic.qq.com`、`kugou.com`、`
 ## 9. 原始转发（调试/冷门）
 
 ### GET /api/{provider}/{route}?…
@@ -474,7 +533,7 @@ curl "http://127.0.0.1:8080/api/netease/song/url/v1?id=347230&level=exhigh"
 ## 10. TypeScript 类型
 
 ```ts
-type Platform = "netease" | "tencent" | "kugou" | "kuwo";
+type Platform = "netease" | "tencent" | "kugou";
 type SearchKind = "song" | "album" | "artist" | "playlist";
 type MetingType = "search" | "song" | "album" | "artist" | "playlist" | "url" | "lyric" | "pic";
 
@@ -556,23 +615,29 @@ B=http://127.0.0.1:8080
 
 curl -s "$B/healthz"
 curl -s "$B/api/v1/providers"
-curl -s "$B/api/v1/auth/kuwo/capabilities"
+curl -s "$B/api/v1/auth/kugou/capabilities"
 curl -s -X POST "$B/api/v1/auth/netease/qr"
 curl -s "$B/api/v1/auth/netease/status"
 curl -s "$B/api/v1/search?q=Hello&type=song&limit=3&provider=tencent"
-curl -s "$B/meting?server=kuwo&type=search&id=Hello&limit=3"
-curl -s "$B/meting?server=kuwo&type=url&id=6686351"
-curl -s -o /dev/null -w '%{http_code}\n' "$B/api/v1/image?url=https%3A%2F%2Fy.gtimg.cn%2Fmusic%2Fphoto_new%2FT002R300x300M000001NyJN30PQxbX.jpg"
+curl -s "$B/meting?server=curl -s "$B/meting?server=curl -s -o /dev/null -w '%{http_code}\n' "$B/api/v1/image?url=https%3A%2F%2Fy.gtimg.cn%2Fmusic%2Fphoto_new%2FT002R300x300M000001NyJN30PQxbX.jpg"
 ```
 
+
+
+## 12.5 登录方式矩阵（实测 `/capabilities`）
+
+| 平台 | qr | sms | cookie | 说明 |
+| --- | --- | --- | --- | --- |
+| netease | ✅ | ✅ | ✅ | 扫码走 api-enhanced；短信走 `/captcha/sent` + `/login/cellphone` |
+| tencent | ✅（QQ / 微信） | ❌ | ✅ | ptlogin 扫码；二维码图由网关渲染 |
+| kugou | ✅ | ✅ | ✅ | 走 KuGouMusicApi sidecar：扫码 / 短信 / 用户资料 |
 
 
 ## 13. 已知限制（前端要兜住）
 
 1. **网易云风控**：本机 IP 可能返回 `429 risk_control`，`message` 带 `https://st.music.163.com/encrypt-pages`。前端给"去验证"按钮，验证后重试。
 2. **QQ/酷狗播放地址**：未登录返回 `{url:"",br:-1}`；需先扫码登录并等 cookie 里有 `uin+qm_keyst` / `token+userid`。
-3. **酷我**：无扫码、无个人库；只能 cookie 登录，播放/歌词/搜索可用。
-4. **个人库**：目前仅网易云。其它平台 `501`，前端显示"未接入"。
+3. **个人库**：网易云、QQ 音乐、酷狗已接入；酷我只有 cookie 登录、没有个人库，`501` 时前端显示"未接入"。
 5. **搜索类型**：非网易云只有 `type=song`；`album/artist/playlist` 会 `501`。
 6. **时长**：上游没给的曲目 `durationMs=0`，前端显示 `--:--` 而不是 `00:00`。
 7. **SSE**：事件里没有 `refused`，用户拒绝扫码落到 `failed`；别只监听 `expired`。

@@ -158,7 +158,7 @@ func newHarness(t *testing.T) *harness {
 	registry.Add(provider)
 
 	cfg := config.Config{Addr: "127.0.0.1:0", SessionTTL: time.Hour, MaxRawBody: 1 << 20}
-	authService := auth.NewService(authnetease.New(api.server.URL))
+	authService := auth.NewService(authnetease.New(api.server.URL, 0))
 	handler := httpapi.New(cfg, registry, store, nil, catalog.NewService(), authService, log).Handler()
 	gw := httptest.NewServer(handler)
 	t.Cleanup(gw.Close)
@@ -372,7 +372,8 @@ func TestSearchValidation(t *testing.T) {
 
 func TestSessionCookieIssuedOnce(t *testing.T) {
 	h := newHarness(t)
-	resp, err := h.client.Get(h.gateway.URL + "/healthz")
+	// /healthz 不再建会话（探活不该制造垃圾会话），用 API 路径拿首个会话。
+	resp, err := h.client.Get(h.gateway.URL + "/api/v1/providers")
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}

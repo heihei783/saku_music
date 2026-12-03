@@ -258,3 +258,13 @@ type LibraryProvider interface {
 	UserPlaylists(ctx context.Context, cookie, userID string) ([]PlaylistRef, error)
 	PlaylistTracks(ctx context.Context, cookie, playlistID string, limit, offset int) (*PlaylistDetail, error)
 }
+
+// LikeProvider is an optional capability: 收藏或取消收藏单曲.
+type LikeProvider interface {
+	LikeTrack(ctx context.Context, cookie, trackID string, liked bool) error
+}
+
+// DiscoverProvider is an optional capability: 发现页（每日推荐 / 推荐歌单 / 排行榜）.
+type DiscoverProvider interface {
+	Discover(ctx context.Context, cookie string) (daily []Track, playlists []PlaylistRef, toplists []PlaylistRef, err error)
+}

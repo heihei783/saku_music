@@ -1,2 +1,6 @@
 github.com/guohuiyuan/music-lib v1.1.2 h1:I//Y3ojkORTSIyDkRr42iEq/5YPLHxuDVxy9w8q2qN0=
 github.com/guohuiyuan/music-lib v1.1.2/go.mod h1:hWXbpQZoeb9wVW0Q60iC41f6lOECq8Vr6FdU+QpK2Xw=
+github.com/lfhy/kugou-music-api v0.0.2 h1:NrHm4xCwkwTwHBgNx4Ddkht6sqCHoYQxX4uqhvTIkKw=
+github.com/lfhy/kugou-music-api v0.0.2/go.mod h1:1V7tuI0+iV1gcSu/zMg1DmCmvb/CwfRcYFwIdfSaBo0=
+github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e h1:MRM5ITcdelLK2j1vwZ3Je0FKVCfqOLp5zO6trqMLYs0=
+github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e/go.mod h1:XV66xRDqSt+GTGFMVlhk3ULuV0y9ZmzeVGR4mloJI3M=

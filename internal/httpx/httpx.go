@@ -112,6 +112,68 @@ func Do(ctx context.Context, client *http.Client, spec Request) ([]byte, error) 
 	return payload, nil
 }
 
+// DoHeaders 与 Do 相同，但额外返回响应头（Set-Cookie 等）。
+func DoHeaders(ctx context.Context, client *http.Client, spec Request) ([]byte, http.Header, error) {
+	target := spec.URL
+	if len(spec.Query) > 0 {
+		sep := "?"
+		if strings.Contains(target, "?") {
+			sep = "&"
+		}
+		target += sep + spec.Query.Encode()
+	}
+	var body io.Reader
+	contentType := ""
+	switch {
+	case len(spec.Form) > 0:
+		body = strings.NewReader(spec.Form.Encode())
+		contentType = "application/x-www-form-urlencoded"
+	case len(spec.Body) > 0:
+		body = bytes.NewReader(spec.Body)
+		contentType = "application/json"
+	}
+	if spec.Method == "" {
+		spec.Method = http.MethodGet
+	}
+	req, err := http.NewRequestWithContext(ctx, spec.Method, target, body)
+	if err != nil {
+		return nil, nil, err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	req.Header.Set("Accept", "*/*")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+	req.Header.Set("Accept-Encoding", "gzip")
+	for k, v := range spec.Headers {
+		if v != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s %s: %w", spec.Method, stripQuery(target), err)
+	}
+	defer resp.Body.Close()
+	var reader io.Reader = resp.Body
+	if resp.Header.Get("Content-Encoding") == "gzip" {
+		gz, gzErr := gzip.NewReader(resp.Body)
+		if gzErr != nil {
+			return nil, resp.Header, gzErr
+		}
+		defer gz.Close()
+		reader = gz
+	}
+	payload, readErr := io.ReadAll(io.LimitReader(reader, 32<<20))
+	if readErr != nil {
+		return nil, resp.Header, readErr
+	}
+	if resp.StatusCode >= 500 {
+		return payload, resp.Header, fmt.Errorf("%s %s: HTTP %d", spec.Method, stripQuery(target), resp.StatusCode)
+	}
+	return payload, resp.Header, nil
+}
+
 // JSON 解析响应体，兼容 JSONP（callback(...)）与前后空白。
 func JSON(payload []byte, target any) error {
 	text := strings.TrimSpace(string(payload))

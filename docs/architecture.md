@@ -23,7 +23,7 @@ cmd/saku                     装配（唯一知道"有哪些平台"的地方）
 | 传输 | `internal/httpapi` | 解析请求、调应用服务、序列化、错误→HTTP 映射 | 平台分支、上游 HTTP、缓存策略 |
 | 表示 | `internal/meting` | 领域模型 ↔ Meting JSON | 网络请求、业务判断 |
 | 领域 | `internal/catalog` | `Item/Media/Lyrics` 模型、`Adapter` 端口、能力检查、缓存、错误码 | import 任何 adapter / http / meting |
-| 基础设施 | `internal/adapter/{netease,tencent,kugou,kuwo}` | 平台协议、签名、字段归一化 | import httpapi / meting / 彼此 |
+| 基础设施 | `internal/adapter/{netease,tencent,kugou}` | 平台协议、签名、字段归一化 | import httpapi / meting / 彼此 |
 | 共用 | `internal/httpx` | 发请求、gzip、JSONP/JSON | 业务语义 |
 
 依赖检查（可直接 grep）：
@@ -59,7 +59,6 @@ catalogService := catalog.NewService(
     neteaseadapter.New(httpClient),
     tencentadapter.New(httpClient),
     kuguoadapter.New(httpClient),
-    kuwoadapter.New(httpClient),
 ).WithLogger(log)
 
 api := httpapi.New(cfg, registry, store, sidecars, catalogService, log)

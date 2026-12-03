@@ -63,15 +63,30 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		s.searchNetease(w, r, query, kind, limit, offset)
 		return
 	}
+	// QQ / 酷狗的 sidecar 都支持按类型搜（QQ: singer/album/playlist，酷狗: author/album/special）。
 	if kind != music.KindSong {
-		writeError(w, r, music.ErrNotSupported("%s 的归一化搜索目前只支持单曲（type=song）", platform))
+		if s.searchTyped(w, r, platform, query, kind, limit, offset) {
+			return
+		}
+		writeError(w, r, music.ErrNotSupported("%s 的 %s 搜索还没接（目前支持 song/album/artist/playlist 中已实现的类型）", platform, kind))
 		return
 	}
 	if s.catalog == nil {
 		writeError(w, r, music.NewError(http.StatusServiceUnavailable, music.CodeInternal, "曲库服务未初始化"))
 		return
 	}
-	result, err := s.catalog.Search(r.Context(), platform, query, catalog.Options{Page: 1, Limit: limit})
+	sess := sessionFrom(r.Context())
+	opt := catalog.Options{Page: 1, Limit: limit}
+	if sess != nil {
+		opt.Cookie = sess.Cookie(string(platform))
+		sessionID := sess.ID
+		opt.OnCookie = func(values []string) {
+			if merged := cookiesFromSetCookie(values); merged != "" {
+				s.sessions.MergeCookie(sessionID, string(platform), merged)
+			}
+		}
+	}
+	result, err := s.catalog.Search(r.Context(), platform, query, opt)
 	if err != nil {
 		writeError(w, r, catalogError(err))
 		return
@@ -101,7 +116,11 @@ func (s *Server) searchNetease(w http.ResponseWriter, r *http.Request, query, ki
 		return
 	}
 	sess := sessionFrom(r.Context())
-	result, err := provider.Search(r.Context(), sess.Cookie(string(catalog.Netease)), music.SearchRequest{
+	cookie := ""
+	if sess != nil {
+		cookie = sess.Cookie(string(catalog.Netease))
+	}
+	result, err := provider.Search(r.Context(), cookie, music.SearchRequest{
 		Query: query, Kind: kind, Limit: limit, Offset: offset,
 	})
 	if err != nil {
@@ -128,4 +147,67 @@ func itemToTrack(item catalog.Item) music.Track {
 		track.Artists = []music.Artist{{Name: "未知艺术家"}}
 	}
 	return track
+}
+
+// searchTyped 处理专辑 / 歌手 / 歌单三种类型的搜索。
+//
+// QQ 与酷狗的字段完全不同，但两边 sidecar 都能匿名搜，所以这里按平台分派；
+// 返回 true 表示已经写过响应（成功或失败），调用方不要再兜底。
+func (s *Server) searchTyped(w http.ResponseWriter, r *http.Request, platform catalog.Platform, query, kind string, limit, offset int) bool {
+	sess := sessionFrom(r.Context())
+	cookie := ""
+	if sess != nil {
+		cookie = sess.Cookie(string(platform))
+	}
+	result := music.SearchResult{
+		Provider: string(platform), Query: query, Kind: kind,
+		Limit: limit, Offset: offset, FetchedAt: time.Now(),
+	}
+
+	switch platform {
+	case catalog.Tencent:
+		if s.qq == nil || !s.qq.Enabled() {
+			return false
+		}
+		var err error
+		switch kind {
+		case music.KindAlbum:
+			result.Albums, result.Total, err = s.qq.SearchAlbums(r.Context(), query, cookie, limit, offset)
+		case music.KindArtist:
+			result.Artists, result.Total, err = s.qq.SearchArtists(r.Context(), query, cookie, limit, offset)
+		case music.KindPlaylist:
+			result.Playlists, result.Total, err = s.qq.SearchPlaylists(r.Context(), query, cookie, limit, offset)
+		default:
+			return false
+		}
+		if err != nil {
+			writeError(w, r, music.NewError(http.StatusBadGateway, music.CodeUpstreamError, "QQ 音乐搜索失败：%v", err).WithProvider("tencent"))
+			return true
+		}
+	case catalog.Kugou:
+		if s.kugou == nil || !s.kugou.Enabled() {
+			return false
+		}
+		var err error
+		switch kind {
+		case music.KindAlbum:
+			result.Albums, result.Total, err = s.kugou.SearchAlbums(r.Context(), query, cookie, limit, offset)
+		case music.KindArtist:
+			result.Artists, result.Total, err = s.kugou.SearchArtists(r.Context(), query, cookie, limit, offset)
+		case music.KindPlaylist:
+			result.Playlists, result.Total, err = s.kugou.SearchPlaylists(r.Context(), query, cookie, limit, offset)
+		default:
+			return false
+		}
+		if err != nil {
+			writeError(w, r, music.NewError(http.StatusBadGateway, music.CodeUpstreamError, "酷狗搜索失败：%v", err).WithProvider("kugou"))
+			return true
+		}
+	default:
+		return false
+	}
+
+	result.HasMore = offset+limit < result.Total
+	writeJSON(w, http.StatusOK, result)
+	return true
 }

@@ -18,7 +18,7 @@ App / Web / Agent
 │  httpapi   传输：参数/序列化/错误信封                  │
 │  meting    表示：Meting 协议 DTO                      │
 │  catalog   领域：模型 + Adapter 端口 + 能力 + 缓存      │
-│  adapter/* 基础设施：netease / tencent / kugou / kuwo │
+│  adapter/* 基础设施：netease / tencent / kugou │
 │  auth      账号域：四平台扫码 / cookie 登录 + 资料      │
 │  /meting?server=…   四平台统一入口                     │
 │  /api/v1/*          登录、个人库（账号域）              │
@@ -34,8 +34,9 @@ App / Web / Agent
 
 三个接口面刻意分开：
 
-* **Meting 兼容层** `/meting?server=netease|tencent|kugou|kuwo&type=…` —— 从 [ELDment/meting](https://github.com/ELDment/meting) 的 PHP 实现移植成 Go，四平台共用一套曲目字段。分层与依赖规则见 [docs/architecture.md](docs/architecture.md)，协议细节见 [docs/meting.md](docs/meting.md)。
-* **归一化层** `/api/v1/*` —— 登录、我喜欢的音乐、订阅歌单、SSE 登录推送。四平台账号统一走 `/api/v1/auth/{platform}/*`，详见 [docs/auth.md](docs/auth.md)。
+* **Meting 兼容层** `/meting?server=netease|tencent|kugou&type=…` —— 从 [ELDment/meting](https://github.com/ELDment/meting) 的 PHP 实现移植成 Go，三家平台共用一套曲目字段。分层与依赖规则见 [docs/architecture.md](docs/architecture.md)，协议细节见 [docs/meting.md](docs/meting.md)。
+* 上游三个开源项目怎么对接、Go 负责什么：[docs/upstream.md](docs/upstream.md)。
+* 登录态怎么存、怎么带、为什么不上 JWT：[docs/session.md](docs/session.md)。`/healthz` 不再制造会话，CORS 走白名单，会话文件损坏会自动备份重启。`n`n* **归一化层** `/api/v1/*` —— 登录、我喜欢的音乐、订阅歌单、SSE 登录推送。四平台账号统一走 `/api/v1/auth/{platform}/*`，详见 [docs/auth.md](docs/auth.md)。
 * **原始转发层** `/api/<provider>/*` —— 网易云 459 条接口全部可用，不必等适配器补齐。
 
 ## 快速开始
@@ -43,8 +44,10 @@ App / Web / Agent
 前置：Go ≥ 1.24、Node.js ≥ 18。
 
 ```bash
-# 1. 安装网易云上游依赖（只需一次，约 290 个包）
+# 1. 安装上游依赖（只需一次）
 cd deploy/netease && npm install && cd ../..
+cd deploy/kugou  && npm install && cd ../..   # 酷狗扫码/短信/用户资料
+cd deploy/qq     && npm install --ignore-scripts && cd ../..   # QQ 扫码/资料
 
 # 2. 启动网关（会自动把 api-enhanced 作为子进程拉起）
 go run ./cmd/saku
@@ -83,7 +86,7 @@ SAKU_NETEASE_BASE_URL=http://127.0.0.1:3000 SAKU_NETEASE_AUTOSTART=false go run 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/` | 内置控制台（扫码登录 + 我喜欢的音乐 + 订阅歌单 + 搜索 + 播放） |
-| GET | `/studio/` | **saku studio** 主界面：可收起的边框、跨平台收藏聚合、换装皮肤与敏感主题 |
+| GET | `/studio/` | **saku studio** 主界面：可收起的边框、跨平台收藏聚合、深浅色切换与风格（毛玻璃 / 像素） |
 | GET | `/healthz` | 网关与上游健康状态 |
 | GET | `/api/v1/providers` | 提供方列表与能力 |
 | GET | `/api/v1/search` | 归一化搜索，`q`、`type=song\|album\|artist\|playlist`、`limit`、`offset`、`provider` |
@@ -91,7 +94,7 @@ SAKU_NETEASE_BASE_URL=http://127.0.0.1:3000 SAKU_NETEASE_AUTOSTART=false go run 
 | GET | `/api/v1/auth/{provider}/qr/check?key=` | 轮询扫码状态：`waiting/scanned/success/expired/refused` |
 | GET | `/api/v1/auth/{provider}/qr/stream?key=` | **SSE 实时登录推送**：`open/status/login/expired/error/timeout` |
 | GET | `/api/v1/auth/{provider}/capabilities` | 该平台支持的登录方式 `{qr, cookie, password}` |
-| POST | `/api/v1/auth/{provider}/cookie` | cookie 登录（酷我只支持这条），body `{"cookie":"…"}` |
+| POST | `/api/v1/auth/{provider}/cookie` | cookie 登录，body `{"cookie":"…"}` |
 | POST | `/api/v1/auth/{provider}/login` | 手机号或邮箱 + 密码登录 |
 | GET | `/api/v1/auth/{provider}/status` | 登录态与账号信息 |
 | POST | `/api/v1/auth/{provider}/logout` | 退出登录（清除该平台 cookie） |
@@ -102,14 +105,20 @@ SAKU_NETEASE_BASE_URL=http://127.0.0.1:3000 SAKU_NETEASE_AUTOSTART=false go run 
 | GET | `/api/v1/audio?url=` | 音频代理（支持 Range，可拖动进度条） |
 | ANY | `/api/{provider}/{route...}` | 原始路由转发（自动注入登录 cookie） |
 | GET | `/api/{provider}/_routes` | 该平台上游路由表 |
-| GET | `/meting` | **Meting 兼容接口**：`server=netease\|tencent\|kugou\|kuwo`、`type=search\|song\|album\|artist\|playlist\|url\|lyric\|pic`、`format=false` 取原始响应 |
+| GET | `/meting` | **Meting 兼容接口**：`server=netease\|tencent\|kugou`、`type=search\|song\|album\|artist\|playlist\|url\|lyric\|pic`、`format=false` 取原始响应 |
 | GET | `/api.php` | `/meting` 的别名（可直接替换现有 Meting 部署） |
 
 ### 会话
 
 网关给每个客户端发一个会话（cookie `saku_sid`，或请求头 `X-Session-Id` / `Authorization: Bearer <sid>`，三者等价，方便 App、小程序等非浏览器客户端）。**所有平台的登录 cookie 都存在这个会话里**，客户端永远不需要接触 `MUSIC_U` 之类的凭据；登录成功、cookie 轮换、退出登录都由网关自动处理，并落盘到 `.data/sessions.json`。
 
-落盘是**防抖**的：会话一变就在 ~300ms 内写盘（而不是等 30 秒的定时器），所以"扫码登录完立刻重启网关"也不会掉登录态；重启后同一个 `saku_sid` 继续有效。
+落盘是**防抖**的：会话一变就在 ~300ms 内写盘（而不是等 30 秒的定时器），所以"扫码登录完立刻重启网关"也不会掉登录态；重启后同一个 `saku_sid` 继续有效。登录成功与退出登录还会额外立刻 `Save()` 一次，避免"刚登录就被 kill"。
+
+几个容易踩的坑（都已经兜住）：
+
+- **数据目录不能跟着工作目录跑**：默认不再是裸的 `./.data`。已有 `./.data/sessions.json` 就继续用它（升级不丢），否则落到每用户配置目录（Windows `%AppData%\saku`，Linux `~/.config/saku`）。启动日志里 `sessions` 字段就是实际使用的绝对路径 —— 换目录启动时对一眼就知道。
+- **sidecar 刚重启时 `/status` 会短暂失败**：这种"上游抖动"不再把已登录判成未登录，而是返回 `loggedIn: true` + `degraded: true`（cookie 在 = 登录态在），前端也不会因此把人踢回登录页。
+- **退出登录同样立刻落盘**，否则重启后会把已经清掉的 cookie 又读回来。
 
 ```bash
 # 非浏览器客户端：拿一次 sid，之后带在头上
@@ -199,7 +208,7 @@ GET /api/v1/audio?url=http%3A%2F%2Fm701.music.126.net%2F…mp3      # 支持 Ran
 
 ## 前端界面（saku studio）
 
-`http://127.0.0.1:8080/studio/` 是新做的主界面：左边是一条能收起/展开的边框（各平台入口 + 一个把四个平台收藏去重合并的「全部收藏」入口），右上角是**敏感主题**旋钮和**换装皮肤**入口，底部是播放器。所有状态变化都有过渡；换肤与调敏感主题时，新主题会从你点下的那个角铺满整屏。
+`http://127.0.0.1:8080/studio/` 是新做的主界面：左边是一条能收起/展开的边框（各平台入口 + 一个把三个平台收藏去重合并的「全部收藏」入口），右上角是**深浅色**开关和**风格**入口（毛玻璃 / 像素），底部是播放器。所有状态变化都有过渡；切深浅色或换风格时，新配色会从你点下的那个角、在界面**背后**铺开，内容始终在上面。
 
 零构建、零 CDN，静态资源走 `embed.FS`。只想看界面、不想起网关：
 
@@ -217,11 +226,11 @@ internal/config/         环境变量 / .env 配置
 internal/music/          平台无关契约：Provider 接口、归一化类型、错误码、注册表
 internal/music/netease/  账号域：api-enhanced 客户端、登录、个人音乐库、路由目录
 internal/catalog/        领域层：Item/Media/Lyrics 模型、Adapter 端口、能力检查、缓存
-internal/adapter/        基础设施层：netease(eapi) / tencent / kugou / kuwo 四个平台
+internal/adapter/        基础设施层：netease(eapi) / tencent / kugou 三个平台
 internal/httpx/          适配器共用 HTTP 工具（gzip、JSONP、签名辅助）
 internal/meting/         表示层：Meting 协议的 DTO 编解码
 internal/auth/           账号域：四平台扫码 / cookie 登录、账号资料归一化
-internal/auth/{netease,qq,kugou,kuwo}  各平台登录实现
+internal/auth/{netease,qq,kugou}  各平台登录实现
 internal/session/        会话与各平台 cookie 存储（内存 + 防抖落盘，重启不丢）
 internal/upstream/       sidecar 进程托管（拉起 / 健康检查 / 退出清理）
 internal/httpapi/        HTTP 路由、中间件、归一化接口、SSE 登录、图片/音频代理、控制台
@@ -239,11 +248,14 @@ docs/screenshots/        控制台截图
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `SAKU_ADDR` | `127.0.0.1:8080` | 网关监听地址 |
-| `SAKU_DATA_DIR` | `.data` | 会话落盘目录 |
+| `SAKU_DATA_DIR` | 见下 | 会话落盘目录（默认：已有 `./.data/sessions.json` 就继续用它，否则用系统配置目录 `…/saku`；启动日志会打出绝对路径） |
 | `SAKU_SESSION_TTL` | `720h` | 会话空闲过期时间 |
 | `SAKU_LOG_LEVEL` | `info` | `debug/info/warn/error` |
 | `SAKU_LOG_FILE` | 空 | 追加写日志文件 |
 | `SAKU_NETEASE_PORT` | `3000` | 上游监听端口 |
+| `SAKU_QQ_PORT` | `3200` | QQ 音乐 sidecar 端口 |
+| — | `<dataDir>/qq-auth-session.enc` | QQ 登录会话的加密落盘文件（自动生成） |
+| — | `<dataDir>/qq-session.key` | 上面那个文件的加密密钥（首次启动生成，0600，勿删） |
 | `SAKU_NETEASE_AUTOSTART` | `true` | 是否由网关拉起 sidecar |
 | `SAKU_NETEASE_BASE_URL` | `http://127.0.0.1:3000` | 上游地址 |
 | `SAKU_NETEASE_REAL_IP` | 空 | 海外部署时伪装中国 IP |
@@ -263,7 +275,7 @@ docs/screenshots/        控制台截图
 * 图片/音频代理按**域名白名单**放行；接入新平台时把它的 CDN 域名加到 `internal/httpapi/handlers_image.go` 的 `imageHostAllowlist`。
 * 手机号密码登录可能触发网易云风控（`code=-462`，需要行为验证码），此时请用扫码登录；扫码是首选路径。
 * 同一出口 IP 频繁匿名搜索同样会被风控。网关会返回 `429 risk_control` 并在 message 里给出验证链接；登录后重试、或换出口 IP 通常就能恢复（`SAKU_NETEASE_REAL_IP` 解决的是"海外拿不到完整结果"，不绕过风控）。
-* Meting 层各平台能力并不齐：QQ/酷狗的播放地址现在需要账号，酷我的专辑/歌手/歌单接口需要 token（返回 `not_supported`），网易云的搜索类接口受出口 IP 风控影响。详见 [docs/meting.md](docs/meting.md)；前端对接接口见 [docs/api.md](docs/api.md)。
+* Meting 层各平台能力并不齐：QQ/酷狗的播放地址现在需要账号，网易云的搜索类接口受出口 IP 风控影响。详见 [docs/meting.md](docs/meting.md)；前端对接接口见 [docs/api.md](docs/api.md)。
 * 无头浏览器会把标签页标记为 hidden，Chromium 会推迟媒体加载，音频无法在无头环境里验证播放；音频代理本身用 `curl -r 0-1023` 验证为 `206 Partial Content`。
 * 上游需要 `generateConfig()` 才能用 xeapi 类接口（`/song/url/v1` 等）；`deploy/netease/app.js` 已处理，不要自己改成裸 `serveNcmApi`。
 

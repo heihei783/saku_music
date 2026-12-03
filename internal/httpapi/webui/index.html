@@ -173,7 +173,7 @@
   <h1>saku<span>_music</span></h1>
   <span class="sub">四平台 · 网关控制台</span>
   <span class="pill"><span id="health-dot" class="dot"></span><span id="health-text">检测中…</span></span>
-  <span class="pill" id="session-pill">session —</span>
+  <span class="pill" id="session-pill">连接中…</span>
 </header>
 
 <main>
@@ -185,15 +185,13 @@
           <option value="netease">网易云音乐</option>
           <option value="tencent">QQ 音乐</option>
           <option value="kugou">酷狗音乐</option>
-          <option value="kuwo">酷我音乐</option>
-        </select>
+                  </select>
         <button id="btn-qr" class="primary">扫码登录</button>
         <div id="qr-wrap" class="qr-wrap">选择平台后点击扫码登录</div>
         <div id="cookie-login" style="display:none">
           <input id="cookie-input" type="text" placeholder="粘贴该平台的 cookie（例如 kw_token=…; userid=…）" />
           <button id="btn-cookie" class="ghost" style="width:100%;margin-top:8px">用 Cookie 登录</button>
-          <div class="tiny muted" style="margin-top:6px">酷我没有公开扫码接口，请在浏览器登录后复制 cookie。</div>
-        </div>
+                  </div>
       </div>
       <div id="user-view" style="display:none">
         <div class="who">
@@ -233,8 +231,7 @@
         <option value="netease">网易云</option>
         <option value="tencent">QQ 音乐</option>
         <option value="kugou">酷狗</option>
-        <option value="kuwo">酷我</option>
-      </select>
+              </select>
       <button id="btn-search" class="primary" style="min-width:88px">搜索</button>
     </div>
     <div class="meta">
@@ -273,7 +270,7 @@
       "</svg>"
     );
 
-  const AUTH_LABEL = { netease: "网易云音乐", tencent: "QQ 音乐", kugou: "酷狗音乐", kuwo: "酷我音乐" };
+  const AUTH_LABEL = { netease: "网易云音乐", tencent: "QQ 音乐", kugou: "酷狗音乐", };
 
   const state = {
     account: null,
@@ -312,10 +309,28 @@
     return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0");
   }
 
+  // 会话状态展示：浏览器不再从响应头拿 sid（HttpOnly + 不回显），
+  // 这里只展示"连没连上 / 会话是否有效"，避免把内部 id 暴露到界面上。
+  let sessionLabel = "";
+  function markSession(label) {
+    if (!label || label === sessionLabel) return;
+    sessionLabel = label;
+    const pill = $("session-pill");
+    if (!pill) return;
+    pill.textContent = label;
+    pill.dataset.tone = label === "离线" || label === "会话失效" ? "bad" : "";
+  }
+
   async function api(path, options) {
-    const res = await fetch(path, Object.assign({ credentials: "same-origin" }, options || {}));
-    const sid = res.headers.get("X-Session-Id");
-    if (sid) $("session-pill").textContent = "session " + sid.slice(0, 8);
+    let res;
+    try {
+      res = await fetch(path, Object.assign({ credentials: "same-origin" }, options || {}));
+    } catch (err) {
+      markSession("离线");
+      throw err;
+    }
+    if (res.status === 401 || res.status === 403) markSession("会话失效");
+    else if (res.ok) markSession(path === "/healthz" ? "已连接" : "会话 ok");
     const text = await res.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (_) { data = { raw: text }; }
@@ -700,7 +715,7 @@
 
   /* --------------------------------------------------------------- search */
 
-  const PLATFORM_LABEL = { netease: "网易云", tencent: "QQ 音乐", kugou: "酷狗", kuwo: "酷我" };
+  const PLATFORM_LABEL = { netease: "网易云", tencent: "QQ 音乐", kugou: "酷狗", };
 
   // 搜索走 Meting 兼容层：四平台同一套 server/type/id 参数。
   async function doSearch() {

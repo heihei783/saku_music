@@ -18,16 +18,15 @@ const (
 	Netease Platform = "netease"
 	Tencent Platform = "tencent"
 	Kugou   Platform = "kugou"
-	Kuwo    Platform = "kuwo"
 )
 
 // Platforms 返回内置平台列表（仅用于提示与校验白名单，注册表才是真相）。
-func Platforms() []Platform { return []Platform{Netease, Tencent, Kugou, Kuwo} }
+func Platforms() []Platform { return []Platform{Netease, Tencent, Kugou} }
 
 // ParsePlatform 把外部字符串解析成 Platform。
 func ParsePlatform(s string) (Platform, bool) {
 	switch Platform(s) {
-	case Netease, Tencent, Kugou, Kuwo:
+	case Netease, Tencent, Kugou:
 		return Platform(s), true
 	default:
 		return "", false
@@ -97,6 +96,10 @@ type Options struct {
 	Limit int
 	BR    int
 	Size  int
+	// Cookie 是调用方在该平台的登录态（由网关从会话里取），匿名为空。
+	Cookie string
+	// OnCookie 在适配器拿到上游下发的 Set-Cookie 时回调（用于把轮换的令牌写回会话）。
+	OnCookie func(cookies []string)
 }
 
 // Result 是一类查询的结果。Raw 保留上游原始响应，供 format=false 透传与排障。

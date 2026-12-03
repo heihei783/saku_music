@@ -1,3 +1,9 @@
+# ============================================================
+# saku_music .gitignore
+# 只提交源码 / 文档 / 示例配置；运行时数据、登录凭证、依赖与本机产物不入库。
+# ============================================================
+
+# ---------- Go 构建产物 ----------
 /saku
 /saku.exe
 /bin/
@@ -15,10 +21,21 @@ coverage.out
 coverage.html
 *.coverprofile
 
+# ---------- 登录凭证 / 会话密钥（任何位置都不入库）----------
+# 网关把登录态写进数据目录：
+#   Windows  %AppData%\saku\{sessions.json, qq-session.key, qq-auth-session.enc}
+#   Linux    ~/.config/saku/...
+# 若用 SAKU_DATA_DIR=.data 把数据固定在项目内，下面的规则同样覆盖。
 /.data/
+**/.data/
 /data/
-/sessions.json
 sessions.json
+sessions*.json
+qq-session.key
+*.session.key
+qq-auth-session.enc
+*.session.enc
+**/.auth-state/
 cookies.json
 cookies.txt
 *.cookie
@@ -30,11 +47,13 @@ cookies.txt
 *.sqlite
 *.sqlite3
 
+# ---------- 本机缓存 / 临时目录 ----------
 /.cache/
 /cache/
 /.tmp/
 /tmp/
 
+# ---------- 浏览器自动化 / 抓包产物（均含登录态） ----------
 *.har
 *.pcap
 *.pcapng
@@ -46,22 +65,23 @@ local-storage.json
 playwright-report/
 test-results/
 
-
+# ---------- 环境变量与密钥（示例文件保留） ----------
 .env
 .env.*
 !.env.example
 !**/.env.example
 *.pem
-*.key
 *.p12
 *.pfx
 *.crt
 *.cer
 id_rsa*
 secrets.json
+secrets/
 credentials.json
+credentials/
 
-
+# ---------- Node sidecar：依赖 ----------
 node_modules/
 npm-debug.log*
 yarn-debug.log*
@@ -70,11 +90,24 @@ pnpm-debug.log*
 .npm/
 .pnpm-store/
 
+# ---------- Node sidecar：运行态与构建产物 ----------
+deploy/*/dist/
+deploy/*/dist-esm/
+deploy/*/coverage/
+deploy/*/.vercel/
+deploy/*/.wrangler/
+deploy/*/.gate-probe/
+deploy/*/.compat/
+deploy/*/public/*.map
+*.tsbuildinfo
+*.local
+.dev.vars
 
+# ---------- 日志 ----------
 *.log
 logs/
 
-
+# ---------- 本地媒体 / 下载（个人数据） ----------
 /downloads/
 /_media/
 *.mp3
@@ -83,6 +116,7 @@ logs/
 *.ape
 *.wav
 
+# ---------- 临时 / 备份 ----------
 *.bak
 *.orig
 *.rej
@@ -91,6 +125,7 @@ logs/
 *.swo
 *~
 
+# ---------- 编辑器 / 系统 ----------
 .idea/
 .vscode/
 *.iml
