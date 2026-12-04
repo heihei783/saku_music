@@ -205,19 +205,6 @@ curl -b cookies.txt "http://127.0.0.1:8080/api/v1/me/playlists"
 curl -b cookies.txt "http://127.0.0.1:8080/api/v1/playlists/24381616?limit=100"
 ```
 
-### 实时登录（SSE）
-
-`GET /api/v1/auth/{provider}/qr/stream?key=…` 用 Server-Sent Events 推登录进度，服务端每 2 秒轮询上游、状态变化才推送，成功后立刻把 cookie 与会话落盘：
-
-```
-event: open     data: {"key":"…"}
-event: status   data: {"status":"waiting","code":801}
-event: status   data: {"status":"scanned","code":802}
-event: login    data: {"status":"success","account":{"userId":"…","nickname":"…","avatarUrl":"…"}}
-```
-
-前端不需要掐点轮询，也不会因为一次网络抖动漏掉"已登录"；EventSource 不可用时控制台会自动降级为轮询。
-
 ### 静态资源代理
 
 封面、头像、音频都走网关代理，解决三件事：上游防盗链（补 `Referer`）、`http://` 图片在 https 页面被当混合内容拦掉、以及跨平台图片域名不一致。
@@ -229,17 +216,15 @@ GET /api/v1/audio?url=http%3A%2F%2Fm701.music.126.net%2F…mp3      # 支持 Ran
 
 代理只放行白名单域名（网易云 / QQ 音乐 / 酷狗 CDN），拒绝字面 IP，避免变成开放代理。
 
-### 控制台
-
-![登录与搜索](docs/screenshots/console-search.png)
-
-扫码登录、我喜欢的音乐、订阅歌单、搜索、封面、行内播放都在同一页；登录态变化通过 SSE 实时反映到页面。
-
 ## 前端界面（saku studio）
 
-`http://127.0.0.1:8080/studio/` 是新做的主界面：左边是一条能收起/展开的边框（各平台入口 + 一个把三个平台收藏去重合并的「全部收藏」入口），右上角是**深浅色**开关和**风格**入口（毛玻璃 / 像素），底部是播放器。所有状态变化都有过渡；切深浅色或换风格时，新配色会从你点下的那个角、在界面**背后**铺开，内容始终在上面。
+![saku studio 浅色界面](docs/screenshots/studio-light.png)
 
-零构建、零 CDN，静态资源走 `embed.FS`。只想看界面、不想起网关：
+![saku studio 深色界面](docs/screenshots/studio-dark.png)
+
+`http://127.0.0.1:8080/studio/` 是主界面：左侧栏支持完全收起/展开，顶部提供**浅色/深色**开关、**风格**切换（毛玻璃 / 像素）与**设置**（含本地下载目录配置），底部播放器支持点击唱片封面直接展开同步歌词。
+
+零构建、零 CDN，静态资源走 `web/embed.go`。只想看界面、不想起网关：
 
 ```bash
 node scripts/webui-preview.mjs    # http://127.0.0.1:4599（自动进入演示数据模式）
