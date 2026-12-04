@@ -1,62 +1,93 @@
 # saku_music
 
-多平台聚合的音乐软件后端：**用一套归一化接口同时接住网易云音乐（已接入）与后续的 QQ 音乐 / Spotify / 酷狗 等平台**，特色是让 agent 跨平台识别歌单、理解心情与经历，按你的口味放歌。
-
-当前状态：网易云音乐已完整接通（459 条上游路由），扫码登录、账号密码登录、歌曲/专辑/歌手/歌单搜索、播放地址与歌词等能力可直接使用。
+多平台聚合音乐网关与 Web 播放器：**用一套归一化接口同时接入网易云音乐、QQ 音乐、酷狗音乐**，内置零构建的 `saku studio` 前端，支持跨平台收藏聚合、发现页、同步歌词、音质切换、本地下载与酷狗概念版每日 VIP 自动领取。
 
 ---
 
 ## 架构
 
+前后端已彻底解耦：前端位于顶层 `web/`（通过 `web/embed.go` 内嵌），后端 `internal/` 采用五层单向依赖架构：
+
 ```
-App / Web / Agent
-      │  HTTP + JSON
-      ▼
-┌─────────────────────────────────────────────────────┐
-│  saku 网关  (Go, 本项目)                              │
-│                                                     │
-│  httpapi   传输：参数/序列化/错误信封                  │
-│  meting    表示：Meting 协议 DTO                      │
-│  catalog   领域：模型 + Adapter 端口 + 能力 + 缓存      │
-│  adapter/* 基础设施：netease / tencent / kugou │
-│  auth      账号域：四平台扫码 / cookie 登录 + 资料      │
-│  /meting?server=…   四平台统一入口                     │
-│  /api/v1/*          登录、个人库（账号域）              │
-│  /api/<p>/*         网易云原始路由转发（459 条）        │
-└───────────────────────┬─────────────────────────────┘
-                        │  HTTP 127.0.0.1:3000（可选）
+Web (web/) / App / Agent
+       │  HTTP + JSON / SSE
+       ▼
+┌──────────────────────────────────────────────────────────┐
+│  saku 网关 (Go)                                          │
+│                                                          │
+│  internal/transport   接入层：router / middleware /      │
+│                       response / handler（含 Meting）    │
+│  internal/service     业务编排层：music / catalog / auth  │
+│  internal/domain      领域模型与端口接口（无外部依赖）    │
+│  internal/platform    平台内聚实现：netease / qq / kugou │
+│  internal/infra       基础设施：config / httpx / session │
+│                       / upstream (sidecar 托管)          │
+└───────────────────────┬──────────────────────────────────┘
+                        │  Node sidecar（由网关自动托管）
                         ▼
-┌─────────────────────────────────────────────────────┐
-│  api-enhanced  (Node sidecar, 由网关托管)             │
-│  一条 URL 一个网易云接口，共 459 条；提供登录/个人库    │
-└─────────────────────────────────────────────────────┘
+        netease (:3000) / kugou (:3001, lite) / qq (:3200)
 ```
 
 三个接口面刻意分开：
 
 * **Meting 兼容层** `/meting?server=netease|tencent|kugou&type=…` —— 从 [ELDment/meting](https://github.com/ELDment/meting) 的 PHP 实现移植成 Go，三家平台共用一套曲目字段。分层与依赖规则见 [docs/architecture.md](docs/architecture.md)，协议细节见 [docs/meting.md](docs/meting.md)。
 * 上游三个开源项目怎么对接、Go 负责什么：[docs/upstream.md](docs/upstream.md)。
-* 登录态怎么存、怎么带、为什么不上 JWT：[docs/session.md](docs/session.md)。`/healthz` 不再制造会话，CORS 走白名单，会话文件损坏会自动备份重启。`n`n* **归一化层** `/api/v1/*` —— 登录、我喜欢的音乐、订阅歌单、SSE 登录推送。四平台账号统一走 `/api/v1/auth/{platform}/*`，详见 [docs/auth.md](docs/auth.md)。
+* 登录态怎么存、怎么带、为什么不上 JWT：[docs/session.md](docs/session.md)。`/healthz` 不再制造会话，CORS 走白名单，会话文件损坏会自动备份重启。
+
+* **归一化层** `/api/v1/*` —— 登录、我喜欢的音乐、订阅歌单、SSE 登录推送。四平台账号统一走 `/api/v1/auth/{platform}/*`，详见 [docs/auth.md](docs/auth.md)。
 * **原始转发层** `/api/<provider>/*` —— 网易云 459 条接口全部可用，不必等适配器补齐。
 
-## 快速开始
+## 快速开始与使用教程
 
-前置：Go ≥ 1.24、Node.js ≥ 18。
+### 1. 环境准备
+
+- Go ≥ 1.24
+- Node.js ≥ 18
+
+### 2. 安装上游依赖（首次运行）
 
 ```bash
-# 1. 安装上游依赖（只需一次）
 cd deploy/netease && npm install && cd ../..
-cd deploy/kugou  && npm install && cd ../..   # 酷狗扫码/短信/用户资料
-cd deploy/qq     && npm install --ignore-scripts && cd ../..   # QQ 扫码/资料
-
-# 2. 启动网关（会自动把 api-enhanced 作为子进程拉起）
-go run ./cmd/saku
-
-# 3. 浏览器打开控制台：扫码登录 + 搜索
-#    http://127.0.0.1:8080/
+cd deploy/kugou   && npm install && cd ../..
+cd deploy/qq      && npm install --ignore-scripts && cd ../..
 ```
 
-启动日志里会看到上游就绪、网关监听地址，以及几条常用链接。
+### 3. 启动网关
+
+```bash
+go run ./cmd/saku
+```
+
+启动后网关会自动拉起各平台 sidecar，并在约 150ms 后自动使用系统默认浏览器打开 **http://127.0.0.1:8080/studio/**（可通过 SAKU_AUTO_OPEN=false 关闭自动拉起）。
+
+> **提示**：浏览器 Cookie（saku_sid）与本地缓存按**浏览器 + 主机名**隔离保存。http://127.0.0.1:8080 与 http://localhost:8080 的登录态互不共享，建议始终固定使用同一浏览器和同一地址访问。
+
+### 4. 使用指南（saku studio）
+
+1. **登录平台账号**
+   - 点击左下角账号区或右上角头像打开「账号与登录」弹窗，支持：
+     - **网易云音乐**：二维码扫码 / 手机号验证码 / Cookie
+     - **QQ 音乐**：手机 QQ、微信、QQ 音乐三通道扫码 / Cookie
+     - **酷狗音乐**：二维码扫码 / 手机号验证码 / Cookie（sidecar 默认以 platform=lite 概念版模式启动）
+   - 登录状态会防抖落盘至会话文件（默认 %AppData%\saku\sessions.json 或 ~/.config/saku/sessions.json），重启网关不掉登录。
+2. **酷狗每日 VIP 自动领取**
+   - 登录酷狗账号后，前端会自动调用 POST /api/v1/auth/kugou/vip/checkin 领取今日酷狗概念版 VIP 并尝试升级畅听 VIP（之后每天首次打开也会自动检测领取，也可在账号弹窗手动点击「领每日 VIP」）。
+   - 若此前在非 lite 模式下登录过酷狗，更新后请退出酷狗并重新扫码登录一次，使概念版 VIP 生效。
+3. **浏览、搜索与聚合**
+   - 左侧栏可在「全部收藏」（跨平台合并去重）、「发现」（每日推荐/推荐歌单/排行榜）与单平台个人库之间切换；点击左上角收起按钮（或按 [）可完全隐藏侧边栏。
+   - 歌单/专辑/歌手详情页头部支持点击右上角折叠按钮收起，节省浏览空间。
+   - 曲目列表会标注 VIP / 付费 徽标；无法播放时会直接提示具体原因（如需要 VIP 或版权受限）。
+4. **播放、歌词与音质**
+   - 底部播放器支持切换音质（128k / 320k / FLAC 无损）、顺序/随机/单曲循环、播放队列管理。
+   - **查看歌词**：点击底部播放器左下角**唱片封面**、右侧歌词按钮或按 L 键即可打开/关闭同步歌词（支持译文与点击任意歌词跳转）。
+   - **快捷操作**：顶栏右上角提供浅色/深色切换开关、毛玻璃/像素风格切换与设置入口。
+5. **歌曲下载与本地保存路径**
+   - 点击单曲右侧的下载按钮或播放器右下角下载按钮即可下载当前音质的音频。
+   - 点击右上角「设置」→「下载目录」：
+     - **留空**：走浏览器默认下载；
+     - **填写本地绝对路径**（如 E:\Music）：后端会直接将音频保存至该本地目录（自动按 歌手 - 歌名.ext 命名）。
+
+### 5. 命令行调试与连接外部 Sidecar
 
 ```bash
 # 搜索（归一化）
@@ -66,18 +97,7 @@ curl "http://127.0.0.1:8080/api/v1/search?q=七里香&type=song&limit=5"
 curl -X POST "http://127.0.0.1:8080/api/v1/auth/netease/qr"
 curl "http://127.0.0.1:8080/api/v1/auth/netease/qr/check?key=<key>"
 
-# 原始路由：歌词 / 播放地址 / 歌单详情
-curl "http://127.0.0.1:8080/api/netease/lyric?id=347230"
-curl "http://127.0.0.1:8080/api/netease/song/url/v1?id=347230&level=exhigh"
-curl "http://127.0.0.1:8080/api/netease/playlist/detail?id=24381616"
-
-# 上游路由总表
-curl "http://127.0.0.1:8080/api/netease/_routes"
-```
-
-想让网关连一个已经在跑的 api-enhanced（例如 Docker / 远程机器）：
-
-```bash
+# 连接已经在运行的外部 api-enhanced
 SAKU_NETEASE_BASE_URL=http://127.0.0.1:3000 SAKU_NETEASE_AUTOSTART=false go run ./cmd/saku
 ```
 
@@ -85,24 +105,33 @@ SAKU_NETEASE_BASE_URL=http://127.0.0.1:3000 SAKU_NETEASE_AUTOSTART=false go run 
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/` | 内置控制台（扫码登录 + 我喜欢的音乐 + 订阅歌单 + 搜索 + 播放） |
-| GET | `/studio/` | **saku studio** 主界面：可收起的边框、跨平台收藏聚合、深浅色切换与风格（毛玻璃 / 像素） |
+| GET | `/` | 自动跳转至 `/studio/` |
+| GET | `/studio/` | **saku studio** 主界面：可完全收起侧边栏、跨平台收藏聚合、发现页、同步歌词、下载、深浅色开关与毛玻璃/像素风格 |
+| GET | `/console` | 轻量调试控制台（扫码登录 + 搜索 + 播放） |
 | GET | `/healthz` | 网关与上游健康状态 |
 | GET | `/api/v1/providers` | 提供方列表与能力 |
 | GET | `/api/v1/search` | 归一化搜索，`q`、`type=song\|album\|artist\|playlist`、`limit`、`offset`、`provider` |
 | POST | `/api/v1/auth/{provider}/qr` | 生成扫码登录二维码（含 data URL） |
 | GET | `/api/v1/auth/{provider}/qr/check?key=` | 轮询扫码状态：`waiting/scanned/success/expired/refused` |
 | GET | `/api/v1/auth/{provider}/qr/stream?key=` | **SSE 实时登录推送**：`open/status/login/expired/error/timeout` |
-| GET | `/api/v1/auth/{provider}/capabilities` | 该平台支持的登录方式 `{qr, cookie, password}` |
+| GET | `/api/v1/auth/{provider}/capabilities` | 该平台支持的登录方式 `{qr, cookie, password, sms}` |
 | POST | `/api/v1/auth/{provider}/cookie` | cookie 登录，body `{"cookie":"…"}` |
 | POST | `/api/v1/auth/{provider}/login` | 手机号或邮箱 + 密码登录 |
-| GET | `/api/v1/auth/{provider}/status` | 登录态与账号信息 |
+| POST | `/api/v1/auth/{provider}/sms/send` | 发送短信验证码 |
+| POST | `/api/v1/auth/{provider}/sms/login` | 短信验证码登录 |
+| POST | `/api/v1/auth/kugou/vip/checkin` | 酷狗概念版每日领 VIP 并尝试升级畅听 VIP |
+| GET | `/api/v1/auth/{provider}/status` | 登录态与账号信息（含 VIP 状态） |
 | POST | `/api/v1/auth/{provider}/logout` | 退出登录（清除该平台 cookie） |
 | GET | `/api/v1/me/liked` | **我喜欢的音乐**，`limit`、`offset` 对 id 列表分页 |
+| POST | `/api/v1/me/like` | 收藏 / 取消收藏曲目 |
 | GET | `/api/v1/me/playlists` | **我创建 / 订阅的歌单** |
 | GET | `/api/v1/playlists/{id}` | 歌单详情与曲目，`limit`、`offset` |
+| GET | `/api/v1/albums/{id}` | 专辑详情与曲目 |
+| GET | `/api/v1/artists/{id}` | 歌手详情与热门曲目 |
+| GET | `/api/v1/discover` | 发现页（每日推荐 + 推荐歌单 + 排行榜） |
 | GET | `/api/v1/image?url=&w=` | 封面/头像代理（补 Referer、`w` 走 CDN 缩放） |
 | GET | `/api/v1/audio?url=` | 音频代理（支持 Range，可拖动进度条） |
+| GET / POST | `/api/v1/download` | 歌曲下载：`GET` 浏览器附件下载；`POST` 带 `dir` 直接保存至本地目录 |
 | ANY | `/api/{provider}/{route...}` | 原始路由转发（自动注入登录 cookie） |
 | GET | `/api/{provider}/_routes` | 该平台上游路由表 |
 | GET | `/meting` | **Meting 兼容接口**：`server=netease\|tencent\|kugou`、`type=search\|song\|album\|artist\|playlist\|url\|lyric\|pic`、`format=false` 取原始响应 |
@@ -221,24 +250,23 @@ node scripts/webui-preview.mjs    # http://127.0.0.1:4599（自动进入演示�
 ## 目录结构
 
 ```
-cmd/saku/                入口：配置 → 会话 → sidecar → provider → HTTP
-internal/config/         环境变量 / .env 配置
-internal/music/          平台无关契约：Provider 接口、归一化类型、错误码、注册表
-internal/music/netease/  账号域：api-enhanced 客户端、登录、个人音乐库、路由目录
-internal/catalog/        领域层：Item/Media/Lyrics 模型、Adapter 端口、能力检查、缓存
-internal/adapter/        基础设施层：netease(eapi) / tencent / kugou 三个平台
-internal/httpx/          适配器共用 HTTP 工具（gzip、JSONP、签名辅助）
-internal/meting/         表示层：Meting 协议的 DTO 编解码
-internal/auth/           账号域：四平台扫码 / cookie 登录、账号资料归一化
-internal/auth/{netease,qq,kugou}  各平台登录实现
-internal/session/        会话与各平台 cookie 存储（内存 + 防抖落盘，重启不丢）
-internal/upstream/       sidecar 进程托管（拉起 / 健康检查 / 退出清理）
-internal/httpapi/        HTTP 路由、中间件、归一化接口、SSE 登录、图片/音频代理、控制台
-internal/httpapi/webui/  内嵌前端：index.html（旧控制台）+ studio.*（saku studio）
-deploy/netease/          上游启动器（依赖 api-enhanced 的 npm 包）
-scripts/                 路由目录生成脚本
-docs/netease.md          网易云接入细节（字段映射、登录时序、排障）
-docs/screenshots/        控制台截图
+cmd/saku/                组合根：配置 → 会话 → sidecar → 平台与服务装配 → HTTP
+web/                     前端静态资源（通过 web/embed.go 嵌入二进制）
+├── studio.html          saku studio 入口页
+├── studio/              app.css / api.js / auth.js / theme.js / app.js
+└── index.html           轻量控制台
+internal/
+├── transport/           接入层：HTTP 路由、中间件、响应信封、模块控制器与 Meting 协议适配
+├── service/             业务编排层：music（曲库/个人库/发现）、catalog（能力/缓存）、auth（登录状态机）
+├── domain/              领域模型与端口接口：music.go / catalog.go / auth.go（无外部依赖）
+├── platform/            平台内聚实现：netease / qq / kugou（adapter / auth / client / backend）
+└── infra/               基础设施：config / httpx / session / upstream（sidecar 托管）
+deploy/
+├── netease/             网易云 api-enhanced 启动器
+├── kugou/               酷狗 KuGouMusicApi 启动器（默认 platform=lite）
+└── qq/                  QQ 音乐 qq-music-api 启动器
+scripts/                 预览脚本（webui-preview.mjs）与路由生成脚本
+docs/                    架构、API、认证、前端与平台接入文档
 ```
 
 ## 常用配置
@@ -248,36 +276,34 @@ docs/screenshots/        控制台截图
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `SAKU_ADDR` | `127.0.0.1:8080` | 网关监听地址 |
-| `SAKU_DATA_DIR` | 见下 | 会话落盘目录（默认：已有 `./.data/sessions.json` 就继续用它，否则用系统配置目录 `…/saku`；启动日志会打出绝对路径） |
+| `SAKU_AUTO_OPEN` | `true` | 启动后是否自动在系统默认浏览器打开 `/studio/` |
+| `SAKU_DATA_DIR` | 见下 | 会话落盘目录（已有 `./.data/sessions.json` 则沿用，否则用系统配置目录 `…/saku`） |
 | `SAKU_SESSION_TTL` | `720h` | 会话空闲过期时间 |
 | `SAKU_LOG_LEVEL` | `info` | `debug/info/warn/error` |
 | `SAKU_LOG_FILE` | 空 | 追加写日志文件 |
-| `SAKU_NETEASE_PORT` | `3000` | 上游监听端口 |
+| `SAKU_NETEASE_PORT` | `3000` | 网易云 sidecar 监听端口 |
+| `SAKU_KUGOU_PORT` | `3001` | 酷狗 sidecar 监听端口（默认注入 `platform=lite`） |
 | `SAKU_QQ_PORT` | `3200` | QQ 音乐 sidecar 端口 |
 | — | `<dataDir>/qq-auth-session.enc` | QQ 登录会话的加密落盘文件（自动生成） |
-| — | `<dataDir>/qq-session.key` | 上面那个文件的加密密钥（首次启动生成，0600，勿删） |
-| `SAKU_NETEASE_AUTOSTART` | `true` | 是否由网关拉起 sidecar |
-| `SAKU_NETEASE_BASE_URL` | `http://127.0.0.1:3000` | 上游地址 |
+| — | `<dataDir>/qq-session.key` | QQ 会话加密密钥（首次启动生成，0600，勿删） |
+| `SAKU_NETEASE_AUTOSTART` | `true` | 是否由网关拉起网易云 sidecar |
+| `SAKU_NETEASE_BASE_URL` | `http://127.0.0.1:3000` | 网易云上游地址 |
 | `SAKU_NETEASE_REAL_IP` | 空 | 海外部署时伪装中国 IP |
 
 ## 接入下一个音乐平台
 
-1. 在 `internal/music/<平台>/` 里实现 `music.Provider`（`Info`、`Health`、三个登录方法、`Search`、`Raw`）。
-   可选接口：`music.PasswordAuthenticator`（账密登录）、`music.RouteLister`（暴露路由表）。
-2. 平台若需要 HTTP 上游服务，用 `internal/upstream.Sidecar` 托管，和网易云一样配置端口与启动脚本。
-3. 在 `cmd/saku/main.go` 里 `registry.Add(...)`。
-4. 归一化层无需改动：`/api/v1/search?provider=<新平台>`、`/api/<新平台>/<route>`、`/api/v1/auth/<新平台>/*` 立刻可用。
+1. 在 `internal/platform/<平台>/` 内实现 `domain.Provider`、`domain.CatalogAdapter`、`domain.AuthProvider` 等接口。
+2. 平台若需要 HTTP 上游服务，在 `cmd/saku/main.go` 通过 `internal/infra/upstream.Sidecar` 托管。
+3. 在 `cmd/saku/main.go` 将新平台装配进 `domain.Registry`、`service.CatalogService` 与 `service.AuthService`。
+4. 传输层（`/api/v1/*`、`/meting`、`/api/<新平台>/*`）自动生效，无需改动。
 
 ## 已知边界
 
-* 归一化搜索目前覆盖 **单曲 / 专辑 / 歌手 / 歌单**；其它类型（MV、歌词、电台、用户）请走原始转发，例如 `/api/netease/search?keywords=x&type=1004`。
-* 播放地址、歌词等**按需走原始转发**，这样上游新增能力不用等网关升级。
-* 图片/音频代理按**域名白名单**放行；接入新平台时把它的 CDN 域名加到 `internal/httpapi/handlers_image.go` 的 `imageHostAllowlist`。
-* 手机号密码登录可能触发网易云风控（`code=-462`，需要行为验证码），此时请用扫码登录；扫码是首选路径。
-* 同一出口 IP 频繁匿名搜索同样会被风控。网关会返回 `429 risk_control` 并在 message 里给出验证链接；登录后重试、或换出口 IP 通常就能恢复（`SAKU_NETEASE_REAL_IP` 解决的是"海外拿不到完整结果"，不绕过风控）。
-* Meting 层各平台能力并不齐：QQ/酷狗的播放地址现在需要账号，网易云的搜索类接口受出口 IP 风控影响。详见 [docs/meting.md](docs/meting.md)；前端对接接口见 [docs/api.md](docs/api.md)。
-* 无头浏览器会把标签页标记为 hidden，Chromium 会推迟媒体加载，音频无法在无头环境里验证播放；音频代理本身用 `curl -r 0-1023` 验证为 `206 Partial Content`。
-* 上游需要 `generateConfig()` 才能用 xeapi 类接口（`/song/url/v1` 等）；`deploy/netease/app.js` 已处理，不要自己改成裸 `serveNcmApi`。
+* 归一化搜索覆盖 **单曲 / 专辑 / 歌手 / 歌单**；其它类型（MV、电台、用户）请走原始转发，例如 `/api/netease/search?keywords=x&type=1004`。
+* 图片/音频代理按**域名白名单**放行；接入新平台时把 CDN 域名加到 `internal/transport/handler/image.go` 的 `imageHostAllowlist`。
+* 手机号密码登录可能触发网易云风控（`code=-462`），此时请优先使用扫码登录。
+* 同一出口 IP 频繁匿名搜索同样可能触发风控（返回 `429 risk_control` 并附带验证链接），登录后重试通常可恢复。
+* 无头浏览器会把标签页标记为 hidden，Chromium 会推迟媒体加载；音频代理可用 `curl -r 0-1023` 验证 `206 Partial Content`。
 
 ## License
 

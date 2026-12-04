@@ -23,23 +23,18 @@ import (
 	"syscall"
 	"time"
 
-	kuguoadapter "github.com/heihei783/saku_music/internal/adapter/kugou"
-	neteaseadapter "github.com/heihei783/saku_music/internal/adapter/netease"
-	tencentadapter "github.com/heihei783/saku_music/internal/adapter/tencent"
-	"github.com/heihei783/saku_music/internal/auth"
-	authkugou "github.com/heihei783/saku_music/internal/auth/kugou"
-	authnetease "github.com/heihei783/saku_music/internal/auth/netease"
-	authqq "github.com/heihei783/saku_music/internal/auth/qq"
-	"github.com/heihei783/saku_music/internal/catalog"
-	"github.com/heihei783/saku_music/internal/config"
-	"github.com/heihei783/saku_music/internal/httpapi"
-	"github.com/heihei783/saku_music/internal/httpx"
-	"github.com/heihei783/saku_music/internal/kugouapi"
-	"github.com/heihei783/saku_music/internal/music"
-	"github.com/heihei783/saku_music/internal/music/netease"
-	"github.com/heihei783/saku_music/internal/qqapi"
-	"github.com/heihei783/saku_music/internal/session"
-	"github.com/heihei783/saku_music/internal/upstream"
+	"github.com/heihei783/saku_music/internal/domain"
+	"github.com/heihei783/saku_music/internal/infra/config"
+	"github.com/heihei783/saku_music/internal/infra/httpx"
+	"github.com/heihei783/saku_music/internal/infra/session"
+	"github.com/heihei783/saku_music/internal/infra/upstream"
+	"github.com/heihei783/saku_music/internal/platform/kugou"
+	"github.com/heihei783/saku_music/internal/platform/netease"
+	"github.com/heihei783/saku_music/internal/platform/qq"
+	"github.com/heihei783/saku_music/internal/service"
+	"github.com/heihei783/saku_music/internal/transport"
+	"github.com/heihei783/saku_music/internal/transport/handler"
+	"github.com/heihei783/saku_music/web"
 )
 
 func main() {
@@ -114,12 +109,12 @@ func run() error {
 	}
 	defer sidecar.Stop()
 
-	neteaseProvider, err := netease.New(cfg.Netease.BaseURL, cfg.Netease.RequestTimeout, cfg.Netease.RealIP, log)
+	neteaseProvider, err := netease.NewProvider(cfg.Netease.BaseURL, cfg.Netease.RequestTimeout, cfg.Netease.RealIP, log)
 	if err != nil {
 		return err
 	}
 
-	registry := music.NewRegistry()
+	registry := domain.NewRegistry()
 	registry.Add(neteaseProvider)
 
 	// 酷狗账号走 sidecar（扫码/短信/资料都在里面）；没装也能回退纯 Go。
@@ -133,6 +128,7 @@ func run() error {
 		AutoStart:    cfg.Kugou.AutoStart,
 		HealthPath:   "/",
 		StartTimeout: cfg.Kugou.StartTimeout,
+		Env:          map[string]string{"platform": "lite"},
 		Log:          log,
 	})
 	kugouReady := false
@@ -226,19 +222,39 @@ func run() error {
 
 	// 音乐能力目录：适配器显式装配，服务只认接口。
 	httpClient := httpx.NewClient(cfg.Netease.RequestTimeout)
-	catalogService := catalog.NewService(
-		neteaseadapter.New(httpClient, neteaseBase),
-		tencentadapter.New(httpClient, qqapi.New(qqBase, cfg.QQ.RequestTimeout)),
-		kuguoadapter.New(httpClient, kugouapi.New(kugouBase, cfg.Kugou.RequestTimeout)),
+	qqClient := qq.NewClient(qqBase, cfg.QQ.RequestTimeout)
+	kgClient := kugou.NewClient(kugouBase, cfg.Kugou.RequestTimeout)
+	catalogService := service.NewCatalogService(
+		netease.NewAdapter(httpClient, neteaseBase),
+		qq.NewAdapter(httpClient, qqClient),
+		kugou.NewAdapter(httpClient, kgClient),
 	).WithLogger(log)
 
-	authService := auth.NewService(
-		authnetease.New(neteaseBase, cfg.Netease.RequestTimeout),
-		authqq.New(qqBase, cfg.QQ.RequestTimeout),
-		authkugou.New(kugouBase, cfg.Kugou.RequestTimeout),
+	authService := service.NewAuthService(
+		netease.NewAuth(neteaseBase, cfg.Netease.RequestTimeout),
+		qq.NewAuth(qqBase, cfg.QQ.RequestTimeout),
+		kugou.NewAuth(kugouBase, cfg.Kugou.RequestTimeout),
 	)
 
-	api := httpapi.New(cfg, registry, store, sidecars, catalogService, authService, log)
+	musicService := service.NewMusicService(
+		registry,
+		catalogService,
+		netease.NewBackend(registry),
+		qq.NewBackend(qqClient, catalogService),
+		kugou.NewBackend(kgClient),
+	)
+
+	api := transport.New(handler.Deps{
+		Cfg:      cfg,
+		Reg:      registry,
+		Sessions: store,
+		Sidecars: sidecars,
+		Catalog:  catalogService,
+		Auth:     authService,
+		Music:    musicService,
+		WebUI:    web.FS,
+		Log:      log,
+	})
 	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           api.Handler(),
@@ -358,16 +374,29 @@ func studioBaseURL(addr string) string {
 }
 
 func openBrowser(target string, log *slog.Logger) {
-	var cmd *exec.Cmd
+	time.Sleep(150 * time.Millisecond)
+	var cmds []*exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
+		cmds = []*exec.Cmd{
+			exec.Command("cmd", "/c", "start", "", target),
+			exec.Command("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", "Start-Process", target),
+			exec.Command("rundll32", "url.dll,FileProtocolHandler", target),
+		}
 	case "darwin":
-		cmd = exec.Command("open", target)
+		cmds = []*exec.Cmd{exec.Command("open", target)}
 	default:
-		cmd = exec.Command("xdg-open", target)
+		cmds = []*exec.Cmd{exec.Command("xdg-open", target)}
 	}
-	if err := cmd.Start(); err != nil && log != nil {
-		log.Warn("failed to open browser automatically", "url", target, "err", err)
+	var lastErr error
+	for _, cmd := range cmds {
+		if err := cmd.Run(); err == nil {
+			return
+		} else {
+			lastErr = err
+		}
+	}
+	if lastErr != nil && log != nil {
+		log.Warn("failed to open browser automatically", "url", target, "err", lastErr)
 	}
 }

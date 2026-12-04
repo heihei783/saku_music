@@ -1,6 +1,6 @@
 # 后端 API（前端对接文档）
 
-给 `webui/index.html`、`webui/studio/*` 以及后续 App 用。所有示例都是本机真实响应。
+给 `web/index.html`、`web/studio/*` 以及后续 App 用。所有示例都是本机真实响应。
 
 - 基址：`http://127.0.0.1:8080`（可用 `SAKU_ADDR` 覆盖）
 - 编码：UTF-8；请求/响应都是 `application/json`（SSE、图片、音频除外）
@@ -641,3 +641,16 @@ curl -s "$B/meting?server=curl -s "$B/meting?server=curl -s -o /dev/null -w '%{h
 5. **搜索类型**：非网易云只有 `type=song`；`album/artist/playlist` 会 `501`。
 6. **时长**：上游没给的曲目 `durationMs=0`，前端显示 `--:--` 而不是 `00:00`。
 7. **SSE**：事件里没有 `refused`，用户拒绝扫码落到 `failed`；别只监听 `expired`。
+
+
+---
+
+## 9. 补充接口（发现、详情、收藏、酷狗 VIP 签到、下载）
+
+- `GET /api/v1/discover?provider={netease|tencent|kugou}`：获取每日推荐、推荐歌单与排行榜。
+- `POST /api/v1/me/like`：请求体 `{"provider":"netease","id":"...","like":true}`，收藏或取消收藏曲目。
+- `GET /api/v1/albums/{id}?provider={p}`：专辑详情与曲目列表。
+- `GET /api/v1/artists/{id}?provider={p}`：歌手详情与热门曲目。
+- `POST /api/v1/auth/kugou/vip/checkin`：领取酷狗概念版每日 VIP（`/youth/day/vip`）并尝试升级畅听 VIP（`/youth/day/vip/upgrade`）；上游返回 `error_code=131001` 时表示今日已领取（返回 `ok: true`）。
+- `GET /api/v1/download?provider={p}&id={id}&br={128|320|999}&title=...&artist=...`：解析音频地址并以 `Content-Disposition: attachment` 流式下载。
+- `POST /api/v1/download`：请求体 `{"provider":"...","id":"...","br":320,"title":"...","artist":"...","dir":"E:\\Music"}`，直接将音频保存至指定本地目录并返回 `{"ok":true,"filename":"...","path":"...","size":123456}`。

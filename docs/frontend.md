@@ -3,26 +3,29 @@
 `GET /studio/` 是这一版的主界面。它只渲染网关真实返回的数据：**未登录就是空页面 + 四个平台的登录入口**，没有任何占位歌曲或假歌单。
 
 ```
-internal/httpapi/webui/studio.html      外壳（结构 + 语义）
-internal/httpapi/webui/studio/app.css   样式表（令牌 / 深浅色 / 两套风格 / 列表 / 播放器 / 弹层 / 动效）
-internal/httpapi/webui/studio/api.js    数据层：只调 docs/api.md 里的接口
-internal/httpapi/webui/studio/auth.js   登录：扫码（SSE）/ 粘贴 cookie / 账号密码
-internal/httpapi/webui/studio/theme.js  主题引擎：深浅色切换 + 风格切换 + 扫幕 + 侧栏状态
-internal/httpapi/webui/studio/app.js    应用层：状态 / 渲染 / 事件 / 播放器
-scripts/webui-preview.mjs               零依赖静态预览（只测样式，不含接口）
+web/studio.html          外壳（结构 + 内联 saku 樱花黑胶图标 + 语义）
+web/studio/app.css       样式表（令牌 / 深浅色 / 毛玻璃与像素风格 / 骨架屏 / 动效）
+web/studio/api.js        数据层：只调 docs/api.md 里的接口 + localStorage SWR 缓存
+web/studio/auth.js       登录：扫码（SSE）/ 短信验证码 / 粘贴 cookie / 账号密码
+web/studio/theme.js      主题引擎：深浅色开关 + 风格切换 + 扫幕 + 侧栏完全收起/展开
+web/studio/app.js        应用层：状态 / 渲染 / 发现页 / 收藏 / 歌词 / 下载 / 播放器
+web/index.html           轻量控制台
+scripts/webui-preview.mjs 零依赖静态预览（只测样式，不含接口）
 ```
 
-零构建、零 CDN：静态资源由 Go 的 `embed.FS` 提供，断网可用。
+零构建、零 CDN：静态资源由 `web/embed.go`（`embed.FS`）提供，断网可用。
 
 ---
 
-## 1. 设计取舍
+## 1. 设计取舍与核心交互
 
-- **安静优先**：不写产品文案。页面只有标题、数量、列表本身；没有 hero、没有统计卡、没有平台能力标签。
-- **空态即空态**：未登录时舞台是空的，只在中间放一行「未登录」和四个平台按钮，点谁登谁。
-- **颜色少**：冰蓝 `#2e7dd8` / 冰青 `#2bb8c9` 两个强调色，暖橙只用在小徽标与提示。
-- **玻璃薄**：`backdrop-filter` 只出现在侧栏、顶栏、舞台、播放器四个大面（模糊 16px），弹层出现时才多一个；不再让每块玻璃都模糊。
-- **无表头、无序号、无专辑列**：一行 = 封面 + 标题/歌手 + 来源圆点 + 时长，操作按钮只在悬停时出现。
+- **可完全收起侧边栏**：点击收起按钮或按 `[` 时，左侧栏完全隐藏（`0px`），顶栏自动露出展开按钮。
+- **紧凑可折叠头部**：歌单、专辑、艺术家详情页头部支持点击右上角折叠按钮收起为单行操作条，避免遮挡曲目列表。
+- **深浅色开关与双皮肤**：顶栏右上角提供滑动开关切换浅色/深色模式，并支持「毛玻璃」与「像素」两套皮肤（带径向扫幕过渡）。
+- **VIP 标识与失败原因**：曲目行展示 `VIP` / `付费` 徽标；无法播放时直接在播放器副标题与 toast 中展示具体原因（如需要 VIP 或版权受限）。
+- **点击唱片看歌词**：点击底部播放器左下角唱片封面 `#np-art`、右侧歌词按钮或按 `L` 键均可切换同步歌词视图。
+- **歌曲下载与目录设置**：支持单曲行与播放器右侧一键下载；设置弹窗支持配置本地绝对下载目录（`POST /api/v1/download` 直接落盘）或留空走浏览器附件下载。
+- **酷狗概念版自动领 VIP**：酷狗登录成功时以及每日首次启动检测到酷狗已登录时，自动触发 `POST /api/v1/auth/kugou/vip/checkin`。
 
 ---
 

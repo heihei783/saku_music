@@ -1,82 +1,52 @@
 # 分层与依赖规则
 
-这个项目刻意分成四层，依赖方向单向向下，跨层不允许反向引用。
+本项目采用前后端分离 + 后端五层单向依赖架构，跨层不允许反向引用。
 
 ```
-cmd/saku                     装配（唯一知道"有哪些平台"的地方）
+web/                            前端（零构建静态资源，由 web/embed.go 嵌入）
+cmd/saku/                       组合根（唯一知道"有哪些平台"并完成依赖注入的地方）
    │
-   ├─▶ internal/httpapi      传输层：HTTP/JSON/SSE、参数校验、错误信封
+   ├─▶ internal/transport/      接入层：router / middleware / response / handler（含 Meting 协议适配）
    │        │
-   │        └─▶ internal/meting     表示层：Meting 协议的 DTO 编解码
+   │        ▼
+   ├─▶ internal/service/        业务编排层：music（曲库/个人库/发现）、catalog（能力/缓存）、auth（登录状态机）
    │        │
-   │        └─▶ internal/catalog    领域层：模型 + 端口 + 应用服务
-   │                 ▲
-   ├─▶ internal/adapter/*           基础设施层：各平台实现（只依赖 catalog + httpx）
+   │        ▼
+   ├─▶ internal/domain/         领域模型与端口接口：music.go / catalog.go / auth.go（纯定义，无外部依赖）
+   │        ▲
+   ├─▶ internal/platform/*      平台内聚实现：netease / qq / kugou（adapter / auth / client / backend）
    │
-   └─▶ internal/music/netease       账号域：api-enhanced 的登录/个人库（另一条用例）
+   └─▶ internal/infra/*         基础设施：config / httpx / session / upstream（sidecar 托管）
 ```
 
 ## 1. 各层职责
 
 | 层 | 包 | 只做这些事 | 禁止 |
 | --- | --- | --- | --- |
-| 传输 | `internal/httpapi` | 解析请求、调应用服务、序列化、错误→HTTP 映射 | 平台分支、上游 HTTP、缓存策略 |
-| 表示 | `internal/meting` | 领域模型 ↔ Meting JSON | 网络请求、业务判断 |
-| 领域 | `internal/catalog` | `Item/Media/Lyrics` 模型、`Adapter` 端口、能力检查、缓存、错误码 | import 任何 adapter / http / meting |
-| 基础设施 | `internal/adapter/{netease,tencent,kugou}` | 平台协议、签名、字段归一化 | import httpapi / meting / 彼此 |
-| 共用 | `internal/httpx` | 发请求、gzip、JSONP/JSON | 业务语义 |
+| 前端 | `web/` | `saku studio` 页面、样式、交互、音频播放、本地缓存 | 直接直连上游第三方域名 |
+| 接入 | `internal/transport` | 路由注册、会话/CORS/恢复中间件、参数校验、统一 JSON/Error 信封、Meting 适配 | 平台分支、上游 HTTP、缓存策略 |
+| 业务 | `internal/service` | 跨平台聚合、曲库编排、能力准入与缓存、登录挑战/轮询状态机 | 依赖 HTTP 框架细节或具体平台协议 |
+| 领域 | `internal/domain` | `Track / Playlist / SearchResult / Error`、`CatalogAdapter`、`AuthProvider` 接口 | import 任何 `transport` / `service` / `platform` / `infra` |
+| 平台 | `internal/platform/{netease,qq,kugou}` | 平台协议、签名、Cookie 注入、字段归一化、VIP 签到 | import `transport` / `service` / 彼此 |
+| 基础设施 | `internal/infra/{config,httpx,session,upstream}` | 配置加载、HTTP 工具、会话持久化、Node sidecar 进程托管 | 业务语义 |
 
-依赖检查（可直接 grep）：
+## 2. 端口与装配
 
-```bash
-grep -rn "internal/httpapi" internal/adapter internal/catalog   # 应为空
-grep -rn "internal/adapter" internal/catalog internal/httpapi   # 应为空
-grep -rn "internal/meting"  internal/catalog                    # 应为空
-```
+`cmd/saku/main.go` 是唯一知道平台清单与组装顺序的地方：
 
-## 2. 端口与实现
+- 创建 `infra/session.Store` 与三个平台的 `upstream.Sidecar`（其中酷狗默认注入 `platform=lite`）。
+- 创建 `netease`、`qq`、`kugou` 三个平台实现，注册到 `domain.Registry`，并注入 `service.CatalogService`、`service.AuthService`、`service.MusicService`。
+- 将服务与 `web.FS` 注入 `transport.New(handler.Deps{...})`。
 
-```go
-// internal/catalog/model.go
-type Adapter interface {
-    Platform() Platform
-    Capabilities() Capabilities
-    Search(ctx context.Context, keyword string, opt Options) (Result, error)
-    Fetch(ctx context.Context, kind Kind, id string, opt Options) (Result, error)
-}
-```
+新增平台时只需：
+1. 在 `internal/platform/<name>/` 实现 `domain.Provider`、`domain.CatalogAdapter`、`domain.AuthProvider` 等接口；
+2. 在 `cmd/saku/main.go` 中完成装配与注册；
+3. 接入层路由（`/api/v1/*`、`/meting`、`/api/<name>/*`）自动可用。
 
-* 只有两个方法：新增查询类型不会逼所有平台改接口，平台在 `Capabilities` 里声明支持与否。
-* 服务层用 `Capabilities` 做准入判断，平台不需要自己检查"我支不支持"。
-* 平台特定的错误（网易云 `-462` 风控、`not_supported`）由适配器返回 typed `catalog.Error`，HTTP 层统一映射为 429/501。
+## 3. 加东西时先问
 
-## 3. 装配
-
-`cmd/saku/main.go` 是唯一知道平台清单的地方：
-
-```go
-catalogService := catalog.NewService(
-    neteaseadapter.New(httpClient),
-    tencentadapter.New(httpClient),
-    kuguoadapter.New(httpClient),
-).WithLogger(log)
-
-api := httpapi.New(cfg, registry, store, sidecars, catalogService, log)
-```
-
-新增平台 = 写一个 `adapter/<name>` + 在这里加一行，其余代码（服务、handler、DTO、前端平台下拉）不需要改。
-
-## 4. 两条业务线，一套错误
-
-* **账号域**（`internal/music/netease` + api-enhanced sidecar）：登录、我喜欢的音乐、订阅歌单。它是长期登录态，和 Meting 的匿名查询是两种用例，所以保留独立入口 `/api/v1/*`。
-* **查询域**（`catalog` + adapters）：四平台检索/播放/歌词/封面。入口 `/meting`、`/api.php`。
-
-两者共用 `internal/httpapi` 的错误信封与会话存储，但互不 import。
-
-## 5. 加东西时先问
-
-1. 这是平台协议细节吗？→ `adapter/<platform>`。
-2. 这是"所有平台都要遵守的规则"吗？→ `catalog/service.go`。
-3. 这是"对外长什么样"吗？→ `meting`（或新的表示包）。
-4. 这是 HTTP 层面的事吗？→ `httpapi`。
-5. 不是以上任何一种 → 大概率不该存在。
+1. 这是平台协议/签名/字段映射细节吗？→ `internal/platform/<platform>/`
+2. 这是跨平台通用的业务规则或缓存策略吗？→ `internal/service/`
+3. 这是领域实体或端口接口吗？→ `internal/domain/`
+4. 这是 HTTP 协议参数/响应信封/代理转发吗？→ `internal/transport/`
+5. 这是配置、HTTP 客户端、会话存储或进程管理吗？→ `internal/infra/`

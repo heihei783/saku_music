@@ -16,7 +16,7 @@ import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
-const ROOT = resolve(HERE, "..", "internal", "httpapi", "webui");
+const ROOT = resolve(HERE, "..", "web");
 const PORT = Number(process.argv[2] || 4599);
 
 const TYPES = {
