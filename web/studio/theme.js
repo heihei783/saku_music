@@ -34,9 +34,16 @@
     { id: "paper", name: "纸张", blurb: "印刷质感", available: false },
   ];
 
-  const STORE = { skin: "saku.studio.skin", theme: "saku.studio.theme", rail: "saku.studio.rail" };
+  const STORE = {
+    skin: "saku.studio.skin",
+    theme: "saku.studio.theme",
+    rail: "saku.studio.rail",
+    railWidth: "saku.studio.railWidth",
+    drawerWidth: "saku.studio.drawerWidth",
+    shelfCollapsed: "saku.studio.shelfCollapsed",
+  };
 
-  const state = { skin: "glass", theme: "light", rail: "expanded" };
+  const state = { skin: "glass", theme: "light", rail: "expanded", railWidth: 248, drawerWidth: 300, shelfCollapsed: false };
   const listeners = new Set();
   const root = document.documentElement;
   const reduced = () => window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -181,6 +188,30 @@
     emit("rail");
   }
 
+  function applyRailWidth(px, persist) {
+    const n = Math.round(Number(px));
+    if (!Number.isFinite(n) || n <= 0) return state.railWidth;
+    state.railWidth = n;
+    root.style.setProperty("--rail-w", n + "px");
+    if (persist !== false) write(STORE.railWidth, String(n));
+    return n;
+  }
+
+  function applyDrawerWidth(px, persist) {
+    const n = Math.round(Number(px));
+    if (!Number.isFinite(n) || n <= 0) return state.drawerWidth;
+    state.drawerWidth = n;
+    root.style.setProperty("--drawer-w", n + "px");
+    if (persist !== false) write(STORE.drawerWidth, String(n));
+    return n;
+  }
+
+  function applyShelfCollapsed(collapsed, persist) {
+    state.shelfCollapsed = !!collapsed;
+    if (persist !== false) write(STORE.shelfCollapsed, state.shelfCollapsed ? "1" : "0");
+    return state.shelfCollapsed;
+  }
+
   /* --------------------------------------------------------------- 切换 */
 
   /** 浅色 ↔ 深色：波前颜色取目标主题的底。 */
@@ -228,6 +259,11 @@
     const app = document.getElementById("app");
     if (app) app.setAttribute("data-rail", rail);
     state.rail = rail;
+    const rw = parseInt(read(STORE.railWidth, "248"), 10);
+    if (Number.isFinite(rw) && rw >= 180) applyRailWidth(rw, false);
+    const dw = parseInt(read(STORE.drawerWidth, "300"), 10);
+    if (Number.isFinite(dw) && dw >= 260) applyDrawerWidth(dw, false);
+    state.shelfCollapsed = read(STORE.shelfCollapsed, "0") === "1";
   }
 
   window.Saku = window.Saku || {};
@@ -245,6 +281,9 @@
     ripple,
     viewTransition,
     applyRail,
+    applyRailWidth,
+    applyDrawerWidth,
+    applyShelfCollapsed,
     subscribe,
     reduced,
   };

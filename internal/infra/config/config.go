@@ -22,7 +22,7 @@ const EnvPrefix = "SAKU_"
 
 // Config is the fully resolved runtime configuration.
 type Config struct {
-	// Addr is the listen address of the gateway, e.g. 127.0.0.1:8080.
+	// Addr is the listen address of the gateway, e.g. 127.0.0.1:18760.
 	Addr string
 	// DataDir holds persisted session state.
 	DataDir string
@@ -81,7 +81,7 @@ func (c Config) SessionStorePath() string {
 // missing and validates anything that must be valid before the gateway boots.
 func Load() (Config, error) {
 	cfg := Config{
-		Addr:           envString("ADDR", "127.0.0.1:8080"),
+		Addr:           envString("ADDR", "127.0.0.1:18760"),
 		DataDir:        resolveDataDir(),
 		SessionTTL:     envDuration("SESSION_TTL", 30*24*time.Hour),
 		LogLevel:       strings.ToLower(envString("LOG_LEVEL", "info")),
@@ -92,7 +92,7 @@ func Load() (Config, error) {
 		AutoOpen:       envBool("AUTO_OPEN", true),
 	}
 
-	port := envInt("NETEASE_PORT", 3000)
+	port := envInt("NETEASE_PORT", 18761)
 	baseURL, baseSet := lookupString("NETEASE_BASE_URL")
 	if baseURL == "" {
 		baseURL = fmt.Sprintf("http://127.0.0.1:%d", port)
@@ -111,7 +111,7 @@ func Load() (Config, error) {
 	}
 
 	// 酷狗 sidecar（MakcRe/KuGouMusicApi）：扫码、短信登录、用户信息都靠它。
-	kugouPort := envInt("KUGOU_PORT", 3100)
+	kugouPort := envInt("KUGOU_PORT", 18762)
 	kugouBase, kugouSet := lookupString("KUGOU_BASE_URL")
 	if kugouBase == "" {
 		kugouBase = fmt.Sprintf("http://127.0.0.1:%d", kugouPort)
@@ -129,7 +129,7 @@ func Load() (Config, error) {
 	}
 
 	// QQ 音乐 sidecar：扫码/资料都靠它（ts-node 直接跑 src/app.ts）。
-	qqPort := envInt("QQ_PORT", 3200)
+	qqPort := envInt("QQ_PORT", 18763)
 	qqBase, qqSet := lookupString("QQ_BASE_URL")
 	if qqBase == "" {
 		qqBase = fmt.Sprintf("http://127.0.0.1:%d", qqPort)

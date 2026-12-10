@@ -218,9 +218,9 @@ GET /api/v1/audio?url=http%3A%2F%2Fm701.music.126.net%2F…mp3      # 支持 Ran
 
 ## 前端界面（saku studio）
 
-![saku studio 浅色界面](docs/screenshots/studio-light.png)
+![saku studio 浅色界面](docs/screenshots/light.png)
 
-![saku studio 深色界面](docs/screenshots/studio-dark.png)
+![saku studio 深色界面](docs/screenshots/dark.png)
 
 `http://127.0.0.1:8080/studio/` 是主界面：左侧栏支持完全收起/展开，顶部提供**浅色/深色**开关、**风格**切换（毛玻璃 / 像素）与**设置**（含本地下载目录配置），底部播放器支持点击唱片封面直接展开同步歌词。
 

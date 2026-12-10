@@ -103,4 +103,16 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+// TestCleanCookieStringPreservesVIPToken 回归：扫码/短信返回的原始 Set-Cookie 串带
+// Max-Age/Expires/Path 和 `;;` 分隔符，必须清洗成标准 `k=v; k2=v2`，否则 sidecar
+// 的 `split(/;\s+/)` 会吞掉 `MUSIC_U`，导致 VIP 账号也只能试听 30 秒。
+func TestCleanCookieStringPreservesVIPToken(t *testing.T) {
+	raw := "MUSIC_R_T=123; Max-Age=2147483647; Path=/neapi/feedback;;__csrf=abc; Expires=Fri, 18 Dec 2026 04:16:33 GMT; Path=/;;MUSIC_U=vip-token-value; Max-Age=15552000; Path=/; HttpOnly"
+	got := CleanCookieString(raw)
+	want := "MUSIC_R_T=123; __csrf=abc; MUSIC_U=vip-token-value"
+	if got != want {
+		t.Fatalf("CleanCookieString() = %q, want %q", got, want)
+	}
+}
+
 var _ = md5.Sum

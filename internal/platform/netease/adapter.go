@@ -94,9 +94,9 @@ func (a *Adapter) call(ctx context.Context, path string, body any, cookie string
 		headers[k] = v
 	}
 	headers["Cookie"] += "; requestId=" + fmt.Sprintf("%d_%04d", time.Now().UnixMilli(), time.Now().Nanosecond()%10000)
-	if strings.TrimSpace(cookie) != "" {
+	if cleaned := CleanCookieString(cookie); cleaned != "" {
 		// 会话里的 MUSIC_U 决定能不能拿到播放地址/会员内容。
-		headers["Cookie"] += "; " + strings.TrimSpace(cookie)
+		headers["Cookie"] += "; " + cleaned
 	}
 
 	raw, err := httpx.Do(ctx, a.client, httpx.Request{
@@ -436,8 +436,8 @@ func mergeCookieString(base, extra string) string {
 // sidecarURL 调一次 /song/url/v1。
 func (a *Adapter) sidecarURL(ctx context.Context, id, level, cookie string) ([]byte, http.Header, error) {
 	headers := map[string]string{}
-	if strings.TrimSpace(cookie) != "" {
-		headers["Cookie"] = strings.TrimSpace(cookie)
+	if cleaned := CleanCookieString(cookie); cleaned != "" {
+		headers["Cookie"] = cleaned
 	}
 	query := url.Values{"id": {id}}
 	if level != "" {

@@ -281,7 +281,7 @@ func (p *AuthProvider) PollQR(ctx context.Context, key string) (*domain.AuthResu
 		out.Status = domain.AuthScanned
 	case 803:
 		out.Status = domain.AuthSuccess
-		out.Cookie = resp.Cookie
+		out.Cookie = CleanCookieString(resp.Cookie)
 		if out.Cookie == "" {
 			return nil, domain.NewAuthError("upstream", domain.Netease,
 				"扫码已确认但 sidecar 没有返回 cookie，请重试：%s", preview(raw))
@@ -304,7 +304,7 @@ func (p *AuthProvider) mllibPoll(_ context.Context, key string) (*domain.AuthRes
 	if out.Status != domain.AuthSuccess {
 		return out, nil
 	}
-	out.Cookie = result.Cookie
+	out.Cookie = CleanCookieString(result.Cookie)
 	return out, nil
 }
 
@@ -380,7 +380,7 @@ func (p *AuthProvider) LoginBySMS(ctx context.Context, mobile, code, countryCode
 		}
 		return nil, domain.NewAuthError("unauthorized", domain.Netease, "%s", message)
 	}
-	cookie := firstNonEmpty(resp.Cookie, cookiesFromHeader(headers))
+	cookie := CleanCookieString(firstNonEmpty(resp.Cookie, cookiesFromHeader(headers)))
 	if cookie == "" {
 		return nil, domain.NewAuthError("unauthorized", domain.Netease, "登录响应里没有 cookie")
 	}

@@ -100,8 +100,8 @@ func (c *Client) Call(ctx context.Context, cookie, method, route string, query u
 	}
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("User-Agent", c.userAgent)
-	if cookie != "" {
-		req.Header.Set("Cookie", cookie)
+	if cleaned := CleanCookieString(cookie); cleaned != "" {
+		req.Header.Set("Cookie", cleaned)
 	}
 	if len(body) > 0 {
 		if contentType == "" {
@@ -143,6 +143,27 @@ type cookieBag struct {
 	vals  map[string]string
 }
 
+var setCookieAttrs = map[string]bool{
+	"max-age":  true,
+	"expires":  true,
+	"path":     true,
+	"domain":   true,
+	"samesite": true,
+	"secure":   true,
+	"httponly": true,
+	"priority": true,
+}
+
+func isCookieAttr(name string) bool {
+	return setCookieAttrs[strings.ToLower(name)]
+}
+
+// CleanCookieString strips Set-Cookie attributes (Path, Expires, Max-Age, etc.)
+// and normalizes separators (including `;;`) into a standard `k=v; k2=v2` header.
+func CleanCookieString(raw string) string {
+	return parseCookieString(raw).String()
+}
+
 func parseCookieString(raw string) *cookieBag {
 	bag := &cookieBag{vals: map[string]string{}}
 	for _, part := range strings.Split(raw, ";") {
@@ -155,7 +176,7 @@ func parseCookieString(raw string) *cookieBag {
 			continue
 		}
 		name = strings.TrimSpace(name)
-		if name == "" {
+		if name == "" || isCookieAttr(name) {
 			continue
 		}
 		bag.set(name, strings.TrimSpace(value))
@@ -207,7 +228,7 @@ func MergeCookieStrings(a, b string) string {
 			continue
 		}
 		name = strings.TrimSpace(name)
-		if name == "" {
+		if name == "" || isCookieAttr(name) {
 			continue
 		}
 		bag.set(name, strings.TrimSpace(value))

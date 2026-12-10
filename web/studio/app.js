@@ -625,24 +625,65 @@
       if (!g) continue;
       for (const pl of g.playlists) lists.push(Object.assign({}, pl, { provider: p.id }));
     }
-    if (lists.length) {
-      const shelf = el("div", "section");
-      shelf.appendChild(el("h3", "section-title", "全部歌单"));
-      shelf.appendChild(playlistStrip(lists));
-      view.appendChild(shelf);
-    }
-
     if (!rows.length && !lists.length) {
       view.appendChild(emptyBlock("没有收藏"));
       return view;
     }
 
-    const liked = el("div", "section section-grow");
-    liked.appendChild(el("h3", "section-title", "我喜欢的音乐"));
-    if (!rows.length) liked.appendChild(emptyBlock("没有收藏"));
-    else liked.appendChild(listView(rows));
-    view.appendChild(liked);
+    appendLibrarySplit(view, {
+      shelfTitle: "全部歌单",
+      lists,
+      likedNode: rows.length ? listView(rows) : emptyBlock("没有收藏"),
+    });
     return view;
+  }
+
+  function appendLibrarySplit(view, opts) {
+    const lists = opts.lists || [];
+    if (lists.length) {
+      const collapsed = !!theme.state.shelfCollapsed;
+      const shelf = el("div", "section shelf-pane" + (collapsed ? " is-collapsed" : ""));
+      const head = el("div", "shelf-head");
+      head.appendChild(el("h3", "section-title", opts.shelfTitle + "（" + lists.length + "）"));
+
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "shelf-toggle";
+      toggle.setAttribute("aria-expanded", String(!collapsed));
+      toggle.title = collapsed ? "展开歌单" : "收起歌单";
+      const label = el("span", null, collapsed ? "展开" : "收起");
+      const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      icon.setAttribute("viewBox", "0 0 24 24");
+      icon.setAttribute("fill", "none");
+      icon.setAttribute("stroke", "currentColor");
+      icon.setAttribute("stroke-width", "2");
+      icon.setAttribute("stroke-linecap", "round");
+      icon.setAttribute("stroke-linejoin", "round");
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", "M18 15l-6-6-6 6");
+      icon.appendChild(path);
+      toggle.appendChild(label);
+      toggle.appendChild(icon);
+
+      toggle.addEventListener("click", () => {
+        const next = !shelf.classList.contains("is-collapsed");
+        shelf.classList.toggle("is-collapsed", next);
+        toggle.setAttribute("aria-expanded", String(!next));
+        toggle.title = next ? "展开歌单" : "收起歌单";
+        label.textContent = next ? "展开" : "收起";
+        theme.applyShelfCollapsed(next, true);
+      });
+
+      head.appendChild(toggle);
+      shelf.appendChild(head);
+      shelf.appendChild(playlistStrip(lists, opts.providerId));
+      view.appendChild(shelf);
+    }
+
+    const liked = el("div", "section section-grow list-pane");
+    liked.appendChild(el("h3", "section-title", "我喜欢的音乐"));
+    liked.appendChild(opts.likedNode);
+    view.appendChild(liked);
   }
 
   /** 某个平台还没登录时，直接在它的页面里给这个平台的登录方式 */
@@ -793,21 +834,12 @@
     }
     S.rows = cache.tracks;
 
-    if (cache.playlists.length) {
-      const section = el("div", "section");
-      section.appendChild(el("h3", "section-title", "收藏的歌单"));
-      section.appendChild(playlistStrip(cache.playlists, p.id));
-      view.appendChild(section);
-    }
-
-    const liked = el("div", "section section-grow");
-    liked.appendChild(el("h3", "section-title", "我喜欢的音乐"));
-    if (!cache.tracks.length) {
-      liked.appendChild(emptyBlock("没有收藏"));
-    } else {
-      liked.appendChild(listView(cache.tracks.map(asRow)));
-    }
-    view.appendChild(liked);
+    appendLibrarySplit(view, {
+      shelfTitle: "收藏的歌单",
+      lists: cache.playlists,
+      providerId: p.id,
+      likedNode: cache.tracks.length ? listView(cache.tracks.map(asRow)) : emptyBlock("没有收藏"),
+    });
     return view;
   }
 
@@ -1659,15 +1691,43 @@
     });
   }
 
+  let playSeq = 0;
+
+  function restorePreviousPlayback(prevSrc, prevTime, wasPlaying) {
+    if (!prevSrc) return;
+    audio.src = prevSrc;
+    const seekAndPlay = () => {
+      try {
+        if (Number.isFinite(prevTime) && prevTime > 0) audio.currentTime = prevTime;
+      } catch (_) {}
+      if (wasPlaying) audio.play().catch(() => {});
+    };
+    if (audio.readyState >= 1) {
+      seekAndPlay();
+    } else {
+      audio.addEventListener("loadedmetadata", seekAndPlay, { once: true });
+    }
+  }
+
   async function playRow(row) {
-    S.playing = row;
-    S.playingKey = row.key;
-    S.playError = "";
-    if (!S.queue.length) S.queue = S.rows.slice();
-    markPlaying();
+    const seq = ++playSeq;
+    const prevPlaying = S.playing;
+    const prevKey = S.playingKey;
+    const prevSrc = audio.currentSrc || audio.getAttribute("src") || "";
+    const prevTime = audio.currentTime || 0;
+    const wasPlaying = !!prevSrc && !audio.paused;
+    const hasCurrent = !!prevPlaying && !!prevSrc;
+
     const player = $("#player");
-    player.classList.add("is-playing");
-    renderPlayer();
+    if (!hasCurrent) {
+      S.playing = row;
+      S.playingKey = row.key;
+      S.playError = "";
+      if (!S.queue.length) S.queue = S.rows.slice();
+      markPlaying();
+      player.classList.add("is-playing");
+      renderPlayer();
+    }
 
     try {
       const sources = sourcesFor(row);
@@ -1686,8 +1746,8 @@
           lastErr = err;
         }
       }
+      if (seq !== playSeq) return;
       if (!url) {
-        player.classList.remove("is-playing");
         const names = sources.map((s) => providerOf(s.provider).short).join(" / ");
         const loggedIn = sources.some((s) => !!(api.state.accounts || {})[s.provider] || providerOf(s.provider).loggedIn);
         let reason = "";
@@ -1704,22 +1764,48 @@
         } else {
           reason = "接口未返回播放地址（" + names + "）";
         }
-        S.playError = reason;
-        renderPlayer();
+        if (!hasCurrent) {
+          player.classList.remove("is-playing");
+          S.playError = reason;
+          renderPlayer();
+        }
         toast(reason);
         return;
       }
-      audio.src = "/api/v1/audio?url=" + encodeURIComponent(url);
+
+      const nextSrc = "/api/v1/audio?url=" + encodeURIComponent(url);
+      audio.src = nextSrc;
       audio.volume = S.volume;
       await audio.play();
+      if (seq !== playSeq) return;
+
+      S.playing = row;
+      S.playingKey = row.key;
+      S.playError = "";
+      if (!S.queue.length) S.queue = S.rows.slice();
+      markPlaying();
+      player.classList.add("is-playing");
+      renderPlayer();
       loadLyric(row);
       prefetchNext();
       tintFor(row.cover).then(applyTint);
     } catch (err) {
-      player.classList.remove("is-playing");
-      S.playError = err.code === "network" ? "接口异常：网关不可达" : "播放失败：" + (err.message || "音频流加载异常");
-      renderPlayer();
-      toast(S.playError);
+      if (seq !== playSeq) return;
+      const reason = err.code === "network" ? "接口异常：网关不可达" : "播放失败：" + (err.message || "音频流加载异常");
+      if (hasCurrent) {
+        S.playing = prevPlaying;
+        S.playingKey = prevKey;
+        markPlaying();
+        player.classList.toggle("is-playing", wasPlaying);
+        renderPlayer();
+        restorePreviousPlayback(prevSrc, prevTime, wasPlaying);
+        toast("无法播放「" + (row.name || "该歌曲") + "」，已保持当前播放");
+      } else {
+        player.classList.remove("is-playing");
+        S.playError = reason;
+        renderPlayer();
+        toast(reason);
+      }
     }
   }
 
@@ -2302,6 +2388,86 @@
     $("#scrim").classList.add("is-open");
   }
 
+  function bindWidthResizer(handle, opts) {
+    if (!handle) return;
+    let dragging = false;
+    let startX = 0;
+    let startWidth = 0;
+    let pointerId = null;
+
+    const finish = () => {
+      if (!dragging) return;
+      dragging = false;
+      handle.classList.remove("is-active");
+      document.body.classList.remove("is-resizing");
+      if (opts.container) opts.container.classList.remove("is-resizing");
+      if (pointerId != null) {
+        try { handle.releasePointerCapture(pointerId); } catch (_) {}
+      }
+      pointerId = null;
+      if (opts.onEnd) opts.onEnd(opts.getWidth());
+    };
+
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      if (opts.canStart && !opts.canStart()) return;
+      e.preventDefault();
+      dragging = true;
+      startX = e.clientX;
+      startWidth = opts.getWidth();
+      pointerId = e.pointerId;
+      handle.classList.add("is-active");
+      document.body.classList.add("is-resizing");
+      if (opts.container) opts.container.classList.add("is-resizing");
+      try { handle.setPointerCapture(pointerId); } catch (_) {}
+    });
+
+    handle.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const dx = (e.clientX - startX) * (opts.direction || 1);
+      const maxW = opts.maxWidth();
+      const next = Math.min(maxW, Math.max(opts.minWidth, startWidth + dx));
+      opts.setWidth(next);
+    });
+
+    handle.addEventListener("pointerup", finish);
+    handle.addEventListener("pointercancel", finish);
+    handle.addEventListener("dblclick", (e) => {
+      e.preventDefault();
+      opts.resetWidth();
+    });
+  }
+
+  function initResizers() {
+    const app = $("#app");
+    const rail = $("#rail");
+    bindWidthResizer($("#rail-resizer"), {
+      container: app,
+      minWidth: 180,
+      maxWidth: () => Math.max(220, Math.min(480, window.innerWidth - 360)),
+      canStart: () => window.innerWidth > 960 && app && app.getAttribute("data-rail") !== "collapsed",
+      getWidth: () => (rail ? rail.getBoundingClientRect().width : theme.state.railWidth),
+      setWidth: (w) => theme.applyRailWidth(w, false),
+      onEnd: (w) => theme.applyRailWidth(w, true),
+      resetWidth: () => theme.applyRailWidth(248, true),
+    });
+
+    document.querySelectorAll(".drawer .drawer-resizer").forEach((handle) => {
+      const drawer = handle.closest(".drawer");
+      bindWidthResizer(handle, {
+        container: drawer,
+        direction: -1,
+        minWidth: 260,
+        maxWidth: () => Math.max(300, Math.min(680, window.innerWidth - 28)),
+        canStart: () => window.innerWidth > 960,
+        getWidth: () => (drawer ? drawer.getBoundingClientRect().width : theme.state.drawerWidth),
+        setWidth: (w) => theme.applyDrawerWidth(w, false),
+        onEnd: (w) => theme.applyDrawerWidth(w, true),
+        resetWidth: () => theme.applyDrawerWidth(300, true),
+      });
+    });
+  }
+
   function bind() {
     $("#rail-toggle").addEventListener("click", (e) => {
       const app = $("#app");
@@ -2321,6 +2487,7 @@
         }
       });
     }
+    initResizers();
 
     $("#avatar").addEventListener("click", openAccountModal);
     const railFoot = $("#rail-foot");
