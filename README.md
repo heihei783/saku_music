@@ -25,7 +25,7 @@ Web (web/) / App / Agent
 └───────────────────────┬──────────────────────────────────┘
                         │  Node sidecar（由网关自动托管）
                         ▼
-        netease (:3000) / kugou (:3001, lite) / qq (:3200)
+        netease (:18761) / kugou (:18762, lite) / qq (:18763)
 ```
 
 三个接口面刻意分开：
@@ -34,14 +34,14 @@ Web (web/) / App / Agent
 * 上游三个开源项目怎么对接、Go 负责什么：[docs/upstream.md](docs/upstream.md)。
 * 登录态怎么存、怎么带、为什么不上 JWT：[docs/session.md](docs/session.md)。`/healthz` 不再制造会话，CORS 走白名单，会话文件损坏会自动备份重启。
 
-* **归一化层** `/api/v1/*` —— 登录、我喜欢的音乐、订阅歌单、SSE 登录推送。四平台账号统一走 `/api/v1/auth/{platform}/*`，详见 [docs/auth.md](docs/auth.md)。
+* **归一化层** `/api/v1/*` —— 登录、我喜欢的音乐、订阅歌单、SSE 登录推送。三平台账号统一走 `/api/v1/auth/{platform}/*`，详见 [docs/auth.md](docs/auth.md)。
 * **原始转发层** `/api/<provider>/*` —— 网易云 459 条接口全部可用，不必等适配器补齐。
 
 ## 快速开始与使用教程
 
 ### 1. 环境准备
 
-- Go ≥ 1.24
+- Go ≥ 1.25
 - Node.js ≥ 18
 
 ### 2. 安装上游依赖（首次运行）
@@ -58,9 +58,9 @@ cd deploy/qq      && npm install --ignore-scripts && cd ../..
 go run ./cmd/saku
 ```
 
-启动后网关会自动拉起各平台 sidecar，并在约 150ms 后自动使用系统默认浏览器打开 **http://127.0.0.1:8080/studio/**（可通过 SAKU_AUTO_OPEN=false 关闭自动拉起）。
+启动后网关会自动拉起各平台 sidecar，并在约 150ms 后自动使用系统默认浏览器打开 **http://127.0.0.1:18760/studio/**（可通过 SAKU_AUTO_OPEN=false 关闭自动拉起）。
 
-> **提示**：浏览器 Cookie（saku_sid）与本地缓存按**浏览器 + 主机名**隔离保存。http://127.0.0.1:8080 与 http://localhost:8080 的登录态互不共享，建议始终固定使用同一浏览器和同一地址访问。
+> **提示**：浏览器 Cookie（saku_sid）与本地缓存按**浏览器 + 主机名**隔离保存。http://127.0.0.1:18760 与 http://localhost:18760 的登录态互不共享，建议始终固定使用同一浏览器和同一地址访问。
 
 ### 4. 使用指南（saku studio）
 
@@ -91,14 +91,14 @@ go run ./cmd/saku
 
 ```bash
 # 搜索（归一化）
-curl "http://127.0.0.1:8080/api/v1/search?q=七里香&type=song&limit=5"
+curl "http://127.0.0.1:18760/api/v1/search?q=七里香&type=song&limit=5"
 
 # 扫码登录
-curl -X POST "http://127.0.0.1:8080/api/v1/auth/netease/qr"
-curl "http://127.0.0.1:8080/api/v1/auth/netease/qr/check?key=<key>"
+curl -X POST "http://127.0.0.1:18760/api/v1/auth/netease/qr"
+curl "http://127.0.0.1:18760/api/v1/auth/netease/qr/check?key=<key>"
 
 # 连接已经在运行的外部 api-enhanced
-SAKU_NETEASE_BASE_URL=http://127.0.0.1:3000 SAKU_NETEASE_AUTOSTART=false go run ./cmd/saku
+SAKU_NETEASE_BASE_URL=http://127.0.0.1:18761 SAKU_NETEASE_AUTOSTART=false go run ./cmd/saku
 ```
 
 ## HTTP 接口
@@ -151,9 +151,9 @@ SAKU_NETEASE_BASE_URL=http://127.0.0.1:3000 SAKU_NETEASE_AUTOSTART=false go run 
 
 ```bash
 # 非浏览器客户端：拿一次 sid，之后带在头上
-curl -i -X POST "http://127.0.0.1:8080/api/v1/auth/netease/qr"
+curl -i -X POST "http://127.0.0.1:18760/api/v1/auth/netease/qr"
 # → X-Session-Id: 5f0c…（同时 Set-Cookie: saku_sid=…）
-curl -H "X-Session-Id: 5f0c…" "http://127.0.0.1:8080/api/v1/search?q=晴天"
+curl -H "X-Session-Id: 5f0c…" "http://127.0.0.1:18760/api/v1/search?q=晴天"
 ```
 
 ### 归一化搜索结果
@@ -200,9 +200,9 @@ curl -H "X-Session-Id: 5f0c…" "http://127.0.0.1:8080/api/v1/search?q=晴天"
 | `GET /api/v1/playlists/{id}` | `/playlist/detail` | 歌单元信息 + 曲目，支持 `limit/offset` |
 
 ```bash
-curl -b cookies.txt "http://127.0.0.1:8080/api/v1/me/liked?limit=50"
-curl -b cookies.txt "http://127.0.0.1:8080/api/v1/me/playlists"
-curl -b cookies.txt "http://127.0.0.1:8080/api/v1/playlists/24381616?limit=100"
+curl -b cookies.txt "http://127.0.0.1:18760/api/v1/me/liked?limit=50"
+curl -b cookies.txt "http://127.0.0.1:18760/api/v1/me/playlists"
+curl -b cookies.txt "http://127.0.0.1:18760/api/v1/playlists/24381616?limit=100"
 ```
 
 ### 静态资源代理
@@ -222,7 +222,7 @@ GET /api/v1/audio?url=http%3A%2F%2Fm701.music.126.net%2F…mp3      # 支持 Ran
 
 ![saku studio 深色界面](docs/screenshots/dark.png)
 
-`http://127.0.0.1:8080/studio/` 是主界面：左侧栏支持完全收起/展开，顶部提供**浅色/深色**开关、**风格**切换（毛玻璃 / 像素）与**设置**（含本地下载目录配置），底部播放器支持点击唱片封面直接展开同步歌词。
+`http://127.0.0.1:18760/studio/` 是主界面：左侧栏支持完全收起/展开，顶部提供**浅色/深色**开关、**风格**切换（毛玻璃 / 像素）与**设置**（含本地下载目录配置），底部播放器支持点击唱片封面直接展开同步歌词。
 
 零构建、零 CDN，静态资源走 `web/embed.go`。只想看界面、不想起网关：
 
@@ -260,19 +260,19 @@ docs/                    架构、API、认证、前端与平台接入文档
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `SAKU_ADDR` | `127.0.0.1:8080` | 网关监听地址 |
+| `SAKU_ADDR` | `127.0.0.1:18760` | 网关监听地址 |
 | `SAKU_AUTO_OPEN` | `true` | 启动后是否自动在系统默认浏览器打开 `/studio/` |
 | `SAKU_DATA_DIR` | 见下 | 会话落盘目录（已有 `./.data/sessions.json` 则沿用，否则用系统配置目录 `…/saku`） |
 | `SAKU_SESSION_TTL` | `720h` | 会话空闲过期时间 |
 | `SAKU_LOG_LEVEL` | `info` | `debug/info/warn/error` |
 | `SAKU_LOG_FILE` | 空 | 追加写日志文件 |
-| `SAKU_NETEASE_PORT` | `3000` | 网易云 sidecar 监听端口 |
-| `SAKU_KUGOU_PORT` | `3001` | 酷狗 sidecar 监听端口（默认注入 `platform=lite`） |
-| `SAKU_QQ_PORT` | `3200` | QQ 音乐 sidecar 端口 |
+| `SAKU_NETEASE_PORT` | `18761` | 网易云 sidecar 监听端口 |
+| `SAKU_KUGOU_PORT` | `18762` | 酷狗 sidecar 监听端口（默认注入 `platform=lite`） |
+| `SAKU_QQ_PORT` | `18763` | QQ 音乐 sidecar 端口 |
 | — | `<dataDir>/qq-auth-session.enc` | QQ 登录会话的加密落盘文件（自动生成） |
 | — | `<dataDir>/qq-session.key` | QQ 会话加密密钥（首次启动生成，0600，勿删） |
 | `SAKU_NETEASE_AUTOSTART` | `true` | 是否由网关拉起网易云 sidecar |
-| `SAKU_NETEASE_BASE_URL` | `http://127.0.0.1:3000` | 网易云上游地址 |
+| `SAKU_NETEASE_BASE_URL` | `http://127.0.0.1:18761` | 网易云上游地址 |
 | `SAKU_NETEASE_REAL_IP` | 空 | 海外部署时伪装中国 IP |
 
 ## 接入下一个音乐平台

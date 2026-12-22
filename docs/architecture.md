@@ -43,7 +43,11 @@ cmd/saku/                       组合根（唯一知道"有哪些平台"并完�
 2. 在 `cmd/saku/main.go` 中完成装配与注册；
 3. 接入层路由（`/api/v1/*`、`/meting`、`/api/<name>/*`）自动可用。
 
-## 3. 加东西时先问
+## 3. 已知实现偏离
+
+- 当前 `internal/platform/{netease,qq,kugou}/backend.go` 会 import `internal/service`（因为 `PlatformBackend`、`ItemToTrack` 等暂定义在 `internal/service/music.go`），且 `internal/platform/qq/backend.go` 持有 `*service.CatalogService`。后续可将相关接口与映射函数下沉至 `internal/domain/` 以完全恢复单向依赖。
+
+## 4. 加东西时先问
 
 1. 这是平台协议/签名/字段映射细节吗？→ `internal/platform/<platform>/`
 2. 这是跨平台通用的业务规则或缓存策略吗？→ `internal/service/`
